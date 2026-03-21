@@ -1,0 +1,273 @@
+use crate::alignment::AlignedPartner;
+use crate::structure::ResidueRecord;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ContactStats {
+    pub(crate) native_contacts: usize,
+    pub(crate) model_contacts: usize,
+    pub(crate) shared_contacts: usize,
+    pub(crate) nonnative_contacts: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct StageStats {
+    pub(crate) contact_stats: ContactStats,
+    pub(crate) clashes: usize,
+    pub(crate) receptor_interface: Vec<bool>,
+    pub(crate) ligand_interface: Vec<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResiduePairIndices {
+    pub(crate) receptor: usize,
+    pub(crate) ligand: usize,
+}
+
+pub(crate) trait ContactCollector {
+    fn native_contact(&mut self, _pair: ResiduePairIndices) {}
+    fn model_contact(&mut self, _pair: ResiduePairIndices) {}
+    fn shared_contact(&mut self, _pair: ResiduePairIndices) {}
+    fn nonnative_contact(&mut self, _pair: ResiduePairIndices) {}
+    fn clash(&mut self, _pair: ResiduePairIndices) {}
+}
+
+#[derive(Default)]
+struct NoopContactCollector;
+
+impl ContactCollector for NoopContactCollector {}
+
+#[derive(Default)]
+pub(crate) struct PairIndexCollector {
+    pub(crate) native_contacts: Vec<ResiduePairIndices>,
+    pub(crate) model_contacts: Vec<ResiduePairIndices>,
+    pub(crate) shared_contacts: Vec<ResiduePairIndices>,
+    pub(crate) nonnative_contacts: Vec<ResiduePairIndices>,
+    pub(crate) clashes: Vec<ResiduePairIndices>,
+}
+
+impl ContactCollector for PairIndexCollector {
+    fn native_contact(&mut self, pair: ResiduePairIndices) {
+        self.native_contacts.push(pair);
+    }
+
+    fn model_contact(&mut self, pair: ResiduePairIndices) {
+        self.model_contacts.push(pair);
+    }
+
+    fn shared_contact(&mut self, pair: ResiduePairIndices) {
+        self.shared_contacts.push(pair);
+    }
+
+    fn nonnative_contact(&mut self, pair: ResiduePairIndices) {
+        self.nonnative_contacts.push(pair);
+    }
+
+    fn clash(&mut self, pair: ResiduePairIndices) {
+        self.clashes.push(pair);
+    }
+}
+
+fn sphere_lower_bound_sq(first: &ResidueRecord, second: &ResidueRecord) -> f64 {
+    let diff = first.sphere_center - second.sphere_center;
+    let center_distance = diff.dot(&diff).sqrt();
+    let gap = (center_distance - first.sphere_radius - second.sphere_radius).max(0.0);
+    gap * gap
+}
+
+fn native_pair_flags(
+    receptor_residue: &ResidueRecord,
+    ligand_residue: &ResidueRecord,
+    contact_threshold_sq: f64,
+    interface_threshold_sq: f64,
+) -> (bool, bool) {
+    if sphere_lower_bound_sq(receptor_residue, ligand_residue) > interface_threshold_sq {
+        return (false, false);
+    }
+
+    let mut native_contact = false;
+    let mut native_interface = false;
+    for atom_a in &receptor_residue.all_atoms {
+        for atom_b in &ligand_residue.all_atoms {
+            let diff = atom_a - atom_b;
+            let distance = diff.dot(&diff);
+            if distance < interface_threshold_sq {
+                native_interface = true;
+            }
+            if distance < contact_threshold_sq {
+                native_contact = true;
+            }
+            if native_contact && native_interface {
+                return (true, true);
+            }
+        }
+    }
+
+    (native_contact, native_interface)
+}
+
+fn model_pair_flags(
+    receptor_residue: &ResidueRecord,
+    ligand_residue: &ResidueRecord,
+    contact_threshold_sq: f64,
+    clash_threshold_sq: f64,
+) -> (bool, bool) {
+    if sphere_lower_bound_sq(receptor_residue, ligand_residue) > contact_threshold_sq {
+        return (false, false);
+    }
+
+    let mut model_contact = false;
+    let mut model_clash = false;
+    for atom_a in &receptor_residue.all_atoms {
+        for atom_b in &ligand_residue.all_atoms {
+            let diff = atom_a - atom_b;
+            let distance = diff.dot(&diff);
+            if distance < contact_threshold_sq {
+                model_contact = true;
+            }
+            if distance < clash_threshold_sq {
+                model_clash = true;
+            }
+            if model_contact && model_clash {
+                return (true, true);
+            }
+        }
+    }
+
+    (model_contact, model_clash)
+}
+
+pub(crate) fn count_native_contacts_with_collector<C: ContactCollector>(
+    receptor: &[ResidueRecord],
+    ligand: &[ResidueRecord],
+    contact_threshold_sq: f64,
+    collector: &mut C,
+) -> usize {
+    let mut contacts = 0;
+    for (receptor_index, receptor_residue) in receptor.iter().enumerate() {
+        for (ligand_index, ligand_residue) in ligand.iter().enumerate() {
+            if native_pair_flags(
+                receptor_residue,
+                ligand_residue,
+                contact_threshold_sq,
+                contact_threshold_sq,
+            )
+            .0
+            {
+                contacts += 1;
+                collector.native_contact(ResiduePairIndices {
+                    receptor: receptor_index,
+                    ligand: ligand_index,
+                });
+            }
+        }
+    }
+    contacts
+}
+
+pub(crate) fn count_native_contacts(
+    receptor: &[ResidueRecord],
+    ligand: &[ResidueRecord],
+    contact_threshold_sq: f64,
+) -> usize {
+    let mut collector = NoopContactCollector;
+    count_native_contacts_with_collector(receptor, ligand, contact_threshold_sq, &mut collector)
+}
+
+pub(crate) fn compute_stage_stats_with_collector<C: ContactCollector>(
+    receptor: &AlignedPartner,
+    ligand: &AlignedPartner,
+    contact_threshold_sq: f64,
+    interface_threshold_sq: f64,
+    clash_threshold_sq: f64,
+    collector: &mut C,
+) -> StageStats {
+    let mut contact_stats = ContactStats::default();
+    let mut receptor_interface = vec![false; receptor.native.len()];
+    let mut ligand_interface = vec![false; ligand.native.len()];
+    let mut clashes = 0;
+
+    for (row, (native_receptor, model_receptor)) in receptor
+        .native
+        .iter()
+        .zip(receptor.model.iter())
+        .enumerate()
+    {
+        for (col, (native_ligand, model_ligand)) in
+            ligand.native.iter().zip(ligand.model.iter()).enumerate()
+        {
+            let (native_contact, native_interface) = native_pair_flags(
+                native_receptor,
+                native_ligand,
+                contact_threshold_sq,
+                interface_threshold_sq,
+            );
+            let (model_contact, model_clash) = model_pair_flags(
+                model_receptor,
+                model_ligand,
+                contact_threshold_sq,
+                clash_threshold_sq,
+            );
+
+            if native_contact {
+                contact_stats.native_contacts += 1;
+            }
+            if model_contact {
+                contact_stats.model_contacts += 1;
+                collector.model_contact(ResiduePairIndices {
+                    receptor: row,
+                    ligand: col,
+                });
+            }
+            if model_contact && native_contact {
+                contact_stats.shared_contacts += 1;
+                collector.shared_contact(ResiduePairIndices {
+                    receptor: row,
+                    ligand: col,
+                });
+            }
+            if model_contact && !native_contact {
+                contact_stats.nonnative_contacts += 1;
+                collector.nonnative_contact(ResiduePairIndices {
+                    receptor: row,
+                    ligand: col,
+                });
+            }
+            if native_interface {
+                receptor_interface[row] = true;
+                ligand_interface[col] = true;
+            }
+            if model_clash {
+                clashes += 1;
+                collector.clash(ResiduePairIndices {
+                    receptor: row,
+                    ligand: col,
+                });
+            }
+        }
+    }
+
+    StageStats {
+        contact_stats,
+        clashes,
+        receptor_interface,
+        ligand_interface,
+    }
+}
+
+pub(crate) fn compute_stage_stats(
+    receptor: &AlignedPartner,
+    ligand: &AlignedPartner,
+    contact_threshold_sq: f64,
+    interface_threshold_sq: f64,
+    clash_threshold_sq: f64,
+) -> StageStats {
+    let mut collector = NoopContactCollector;
+    compute_stage_stats_with_collector(
+        receptor,
+        ligand,
+        contact_threshold_sq,
+        interface_threshold_sq,
+        clash_threshold_sq,
+        &mut collector,
+    )
+}
