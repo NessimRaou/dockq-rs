@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use pdbtbx::PDB;
 use rayon::prelude::*;
 
@@ -13,8 +15,8 @@ use crate::scores::{compute_irmsd, compute_lrmsd, dockq_formula};
 use crate::small_molecule::{compute_small_molecule_result, validate_small_molecule_partners};
 use crate::structure::{read_structure_with_mode, ResidueRecord, StructureView};
 use crate::types::{
-    DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContacts, DockQNativeContact,
-    DockQMode, DockQPartners, DockQResult,
+    DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContacts,
+    DockQInterfaceContactsResult, DockQMode, DockQNativeContact, DockQPartners, DockQResult,
 };
 
 const CLASH_CUTOFF: f64 = 2.0;
@@ -57,8 +59,11 @@ pub fn compute_dockq(
 
     match config.mode {
         DockQMode::Standard | DockQMode::CapriPeptide => {
-            let native_contact_count =
-                count_native_contacts(&full_native_receptor, &full_native_ligand, contact_threshold_sq);
+            let native_contact_count = count_native_contacts(
+                &full_native_receptor,
+                &full_native_ligand,
+                contact_threshold_sq,
+            );
             if native_contact_count == 0 {
                 return Err(DockQError::NoNativeContacts);
             }
@@ -81,7 +86,8 @@ pub fn compute_dockq(
                 &stage_stats.ligand_interface,
             )?;
             let lrmsd = compute_lrmsd(&aligned_receptor, &aligned_ligand)?;
-            let fnat = stage_stats.contact_stats.shared_contacts as f64 / native_contact_count as f64;
+            let fnat =
+                stage_stats.contact_stats.shared_contacts as f64 / native_contact_count as f64;
 
             Ok(DockQResult {
                 dockq: dockq_formula(fnat, irmsd, lrmsd),
@@ -302,6 +308,70 @@ pub fn extract_contacts_from_files(
     let native = read_structure_with_mode(native_path, config.mode)?;
     let model = read_structure_with_mode(model_path, config.mode)?;
     extract_contacts(&native, &model, partners, config)
+}
+
+fn shared_chain_ids(native: &StructureView, model: &StructureView) -> Vec<String> {
+    let native_ids: HashSet<String> = native.chains.keys().cloned().collect();
+    let mut shared: Vec<String> = model
+        .chains
+        .keys()
+        .filter(|chain_id| native_ids.contains(*chain_id))
+        .cloned()
+        .collect();
+    shared.sort();
+    shared
+}
+
+fn all_chain_couples(chain_ids: &[String]) -> Vec<DockQPartners> {
+    let mut couples = Vec::new();
+    for (index, receptor) in chain_ids.iter().enumerate() {
+        for ligand in chain_ids.iter().skip(index + 1) {
+            couples.push(DockQPartners {
+                receptor: receptor.clone(),
+                ligand: ligand.clone(),
+            });
+        }
+    }
+    couples
+}
+
+/// Extracts contacts for every shared chain-couple interface.
+///
+/// Shared chain IDs are discovered from both structures, then all unique
+/// two-chain couples are generated and passed to [`extract_contacts`].
+/// The returned vector contains one result per discovered interface couple.
+#[must_use]
+pub fn all_interfaces_contacts(
+    native: &PDB,
+    model: &PDB,
+    config: &DockQConfig,
+) -> Vec<DockQInterfaceContactsResult> {
+    let native_view = StructureView::from_pdb(native);
+    let model_view = StructureView::from_pdb(model);
+    let partners = all_chain_couples(&shared_chain_ids(&native_view, &model_view));
+
+    partners
+        .into_iter()
+        .map(|partners| DockQInterfaceContactsResult {
+            result: extract_contacts(native, model, &partners, config),
+            partners,
+        })
+        .collect()
+}
+
+/// Same as [`all_interfaces_contacts`] for files.
+///
+/// # Errors
+///
+/// Returns [`DockQError`] if either structure path cannot be read.
+pub fn all_interfaces_contacts_from_files(
+    native_path: &str,
+    model_path: &str,
+    config: &DockQConfig,
+) -> Result<Vec<DockQInterfaceContactsResult>, DockQError> {
+    let native = read_structure_with_mode(native_path, config.mode)?;
+    let model = read_structure_with_mode(model_path, config.mode)?;
+    Ok(all_interfaces_contacts(&native, &model, config))
 }
 
 /// Scores all model files against one native structure in parallel.

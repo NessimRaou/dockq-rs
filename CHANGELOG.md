@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.3.0] - 2026-03-22
+### Rust library
+- Added all-interfaces contact extraction APIs:
+  - `all_interfaces_contacts`
+  - `all_interfaces_contacts_from_files`
+- Added `DockQInterfaceContactsResult` to return each interface `partners` pair alongside its contact extraction `result`.
+
+### Tests suite
+In `tests/dockq.rs`:
+- Added synthetic three-chain interface fixtures validating discovered pair ordering (`A/B`, `A/C`, `B/C`) and per-interface contact extraction behavior.
+- Added parity coverage ensuring `all_interfaces_contacts_from_files` matches in-memory `all_interfaces_contacts`.
+
 ## [v0.2.0] - 2026-03-22
 ### Rust library
 - CAPRI peptide scoring specificities:

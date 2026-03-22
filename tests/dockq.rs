@@ -3,9 +3,11 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dockq_rs::{
-    all_dockq, compute_dockq_from_files, extract_contacts_from_files, DockQConfig, DockQPartners,
+    all_dockq, all_interfaces_contacts, all_interfaces_contacts_from_files,
+    compute_dockq_from_files, extract_contacts_from_files, DockQConfig, DockQError, DockQPartners,
     ResidueKey,
 };
+use pdbtbx::{ReadOptions, StrictnessLevel};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -205,6 +207,52 @@ fn write_structure_fixture(path: &std::path::Path, residue_blocks: &[Vec<String>
     }
     lines.push("END".to_string());
     fs::write(path, lines.join("\n") + "\n").expect("write synthetic structure");
+}
+
+fn read_pdb_fixture(path: &str) -> pdbtbx::PDB {
+    let mut options = ReadOptions::default();
+    options.set_level(StrictnessLevel::Loose);
+    options
+        .read(path)
+        .unwrap_or_else(|errors| panic!("failed to read {}: {:?}", path, errors))
+        .0
+}
+
+fn write_three_chain_interface_fixture(path: &std::path::Path) {
+    let mut chain_a = Vec::new();
+    let mut chain_b = Vec::new();
+    let mut chain_c = Vec::new();
+    let mut serial = 1;
+
+    append_residue(
+        &mut chain_a,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut chain_b,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "B",
+        1,
+        &[("CA", "C", 0.0, 0.0, 4.0)],
+    );
+    append_residue(
+        &mut chain_c,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "C",
+        1,
+        &[("CA", "C", 0.0, 0.0, 30.0)],
+    );
+
+    write_structure_fixture(path, &[chain_a, chain_b, chain_c]);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -433,7 +481,9 @@ fn batch_fixture_max_dockq_delta_stays_below_one_e_minus_six() {
             let actual = batch_result
                 .result
                 .as_ref()
-                .unwrap_or_else(|err| panic!("batch result {} failed unexpectedly: {}", index + 1, err))
+                .unwrap_or_else(|err| {
+                    panic!("batch result {} failed unexpectedly: {}", index + 1, err)
+                })
                 .dockq;
             (actual - expected.best_dockq[index]).abs()
         })
@@ -617,6 +667,91 @@ fn extracted_contacts_return_actual_residue_pairs_for_synthetic_case() {
             residue_name: "GLY".to_string(),
         }
     );
+}
+
+#[test]
+fn all_interfaces_contacts_runs_extraction_on_each_discovered_chain_couple() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path =
+        std::env::temp_dir().join(format!("dockq_all_interfaces_native_{unique}.pdb"));
+    let model_path = std::env::temp_dir().join(format!("dockq_all_interfaces_model_{unique}.pdb"));
+    write_three_chain_interface_fixture(&native_path);
+    write_three_chain_interface_fixture(&model_path);
+
+    let native = read_pdb_fixture(&native_path.to_string_lossy());
+    let model = read_pdb_fixture(&model_path.to_string_lossy());
+    let results = all_interfaces_contacts(&native, &model, &default_config());
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].partners.receptor, "A");
+    assert_eq!(results[0].partners.ligand, "B");
+    assert_eq!(results[1].partners.receptor, "A");
+    assert_eq!(results[1].partners.ligand, "C");
+    assert_eq!(results[2].partners.receptor, "B");
+    assert_eq!(results[2].partners.ligand, "C");
+
+    let ab = results[0]
+        .result
+        .as_ref()
+        .expect("A/B interface should produce native contacts");
+    assert_eq!(ab.native_contacts.len(), 1);
+    assert_eq!(ab.model_contacts.len(), 1);
+    assert_eq!(ab.shared_contacts.len(), 1);
+    assert_eq!(ab.nonnative_contacts.len(), 0);
+
+    for pair_result in results.iter().skip(1) {
+        match &pair_result.result {
+            Err(DockQError::NoNativeContacts) => {}
+            other => panic!("expected NoNativeContacts for non-contacting pairs, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn all_interfaces_contacts_from_files_matches_in_memory_variant() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path =
+        std::env::temp_dir().join(format!("dockq_all_interfaces_files_native_{unique}.pdb"));
+    let model_path =
+        std::env::temp_dir().join(format!("dockq_all_interfaces_files_model_{unique}.pdb"));
+    write_three_chain_interface_fixture(&native_path);
+    write_three_chain_interface_fixture(&model_path);
+
+    let native = read_pdb_fixture(&native_path.to_string_lossy());
+    let model = read_pdb_fixture(&model_path.to_string_lossy());
+    let direct = all_interfaces_contacts(&native, &model, &default_config());
+    let from_files = all_interfaces_contacts_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &default_config(),
+    )
+    .expect("all_interfaces_contacts_from_files should succeed for readable files");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert_eq!(from_files.len(), direct.len());
+    for (from_files_result, direct_result) in from_files.iter().zip(direct.iter()) {
+        assert_eq!(from_files_result.partners, direct_result.partners);
+        match (&from_files_result.result, &direct_result.result) {
+            (Ok(from_files_contacts), Ok(direct_contacts)) => {
+                assert_eq!(from_files_contacts, direct_contacts);
+            }
+            (Err(from_files_err), Err(direct_err)) => {
+                assert_eq!(from_files_err.to_string(), direct_err.to_string());
+            }
+            _ => panic!("in-memory and file variants should agree per interface"),
+        }
+    }
 }
 
 #[test]
@@ -1003,7 +1138,8 @@ fn small_molecule_mode_uses_mmcif_label_asym_ids_for_ligands() {
         .duration_since(UNIX_EPOCH)
         .expect("clock should be after unix epoch")
         .as_nanos();
-    let native_path = std::env::temp_dir().join(format!("dockq_small_molecule_native_{unique}.cif"));
+    let native_path =
+        std::env::temp_dir().join(format!("dockq_small_molecule_native_{unique}.cif"));
     let model_path = std::env::temp_dir().join(format!("dockq_small_molecule_model_{unique}.cif"));
     write_small_molecule_mmcif_fixture(&native_path, 0.0);
     write_small_molecule_mmcif_fixture(&model_path, 0.0);
@@ -1033,8 +1169,7 @@ fn small_molecule_shifted_mmcif_matches_expected_under_one_e_minus_six() {
         .expect("clock should be after unix epoch")
         .as_nanos();
     let native_path = std::env::temp_dir().join(format!("dockq_shifted_native_{unique}.cif"));
-    let shifted_model_path =
-        std::env::temp_dir().join(format!("dockq_shifted_model_{unique}.cif"));
+    let shifted_model_path = std::env::temp_dir().join(format!("dockq_shifted_model_{unique}.cif"));
     write_small_molecule_mmcif_fixture(&native_path, 0.0);
     write_small_molecule_mmcif_fixture(&shifted_model_path, 0.4);
 
