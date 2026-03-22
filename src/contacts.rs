@@ -1,6 +1,12 @@
 use crate::alignment::AlignedPartner;
 use crate::structure::ResidueRecord;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum InterfaceDefinition {
+    AllAtom,
+    RepresentativeAtom,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ContactStats {
     pub(crate) native_contacts: usize,
@@ -79,18 +85,35 @@ fn native_pair_flags(
     ligand_residue: &ResidueRecord,
     contact_threshold_sq: f64,
     interface_threshold_sq: f64,
+    interface_definition: InterfaceDefinition,
 ) -> (bool, bool) {
     if sphere_lower_bound_sq(receptor_residue, ligand_residue) > interface_threshold_sq {
-        return (false, false);
+        return (
+            false,
+            representative_interface_flag(
+                receptor_residue,
+                ligand_residue,
+                interface_threshold_sq,
+                interface_definition,
+            ),
+        );
     }
 
     let mut native_contact = false;
-    let mut native_interface = false;
+    let mut native_interface = matches!(interface_definition, InterfaceDefinition::RepresentativeAtom)
+        && representative_interface_flag(
+            receptor_residue,
+            ligand_residue,
+            interface_threshold_sq,
+            interface_definition,
+        );
     for atom_a in &receptor_residue.all_atoms {
         for atom_b in &ligand_residue.all_atoms {
             let diff = atom_a - atom_b;
             let distance = diff.dot(&diff);
-            if distance < interface_threshold_sq {
+            if matches!(interface_definition, InterfaceDefinition::AllAtom)
+                && distance < interface_threshold_sq
+            {
                 native_interface = true;
             }
             if distance < contact_threshold_sq {
@@ -103,6 +126,31 @@ fn native_pair_flags(
     }
 
     (native_contact, native_interface)
+}
+
+fn representative_interface_flag(
+    receptor_residue: &ResidueRecord,
+    ligand_residue: &ResidueRecord,
+    interface_threshold_sq: f64,
+    interface_definition: InterfaceDefinition,
+) -> bool {
+    if !matches!(
+        interface_definition,
+        InterfaceDefinition::RepresentativeAtom
+    ) {
+        return false;
+    }
+
+    match (
+        receptor_residue.representative_atom,
+        ligand_residue.representative_atom,
+    ) {
+        (Some(receptor_atom), Some(ligand_atom)) => {
+            let diff = receptor_atom - ligand_atom;
+            diff.dot(&diff) < interface_threshold_sq
+        }
+        _ => false,
+    }
 }
 
 fn model_pair_flags(
@@ -150,6 +198,7 @@ pub(crate) fn count_native_contacts_with_collector<C: ContactCollector>(
                 ligand_residue,
                 contact_threshold_sq,
                 contact_threshold_sq,
+                InterfaceDefinition::AllAtom,
             )
             .0
             {
@@ -179,6 +228,7 @@ pub(crate) fn compute_stage_stats_with_collector<C: ContactCollector>(
     contact_threshold_sq: f64,
     interface_threshold_sq: f64,
     clash_threshold_sq: f64,
+    interface_definition: InterfaceDefinition,
     collector: &mut C,
 ) -> StageStats {
     let mut contact_stats = ContactStats::default();
@@ -200,6 +250,7 @@ pub(crate) fn compute_stage_stats_with_collector<C: ContactCollector>(
                 native_ligand,
                 contact_threshold_sq,
                 interface_threshold_sq,
+                interface_definition,
             );
             let (model_contact, model_clash) = model_pair_flags(
                 model_receptor,
@@ -260,6 +311,7 @@ pub(crate) fn compute_stage_stats(
     contact_threshold_sq: f64,
     interface_threshold_sq: f64,
     clash_threshold_sq: f64,
+    interface_definition: InterfaceDefinition,
 ) -> StageStats {
     let mut collector = NoopContactCollector;
     compute_stage_stats_with_collector(
@@ -268,6 +320,29 @@ pub(crate) fn compute_stage_stats(
         contact_threshold_sq,
         interface_threshold_sq,
         clash_threshold_sq,
+        interface_definition,
         &mut collector,
     )
+}
+
+pub(crate) fn interface_mask_against_partner(
+    receptor: &[ResidueRecord],
+    ligand: &[ResidueRecord],
+    interface_threshold_sq: f64,
+    interface_definition: InterfaceDefinition,
+) -> Vec<bool> {
+    let mut mask = vec![false; receptor.len()];
+    for (receptor_index, receptor_residue) in receptor.iter().enumerate() {
+        mask[receptor_index] = ligand.iter().any(|ligand_residue| {
+            native_pair_flags(
+                receptor_residue,
+                ligand_residue,
+                interface_threshold_sq,
+                interface_threshold_sq,
+                interface_definition,
+            )
+            .1
+        });
+    }
+    mask
 }

@@ -4,85 +4,127 @@ use rayon::prelude::*;
 use crate::alignment::{align_partner_group, AlignedPartner};
 use crate::contacts::{
     compute_stage_stats, compute_stage_stats_with_collector, count_native_contacts,
-    count_native_contacts_with_collector, PairIndexCollector, ResiduePairIndices,
+    count_native_contacts_with_collector, InterfaceDefinition, PairIndexCollector,
+    ResiduePairIndices,
 };
 use crate::error::DockQError;
 use crate::interface::{select_partner, validate_partners};
 use crate::scores::{compute_irmsd, compute_lrmsd, dockq_formula};
-use crate::structure::{read_structure, ResidueRecord, StructureView};
+use crate::small_molecule::{compute_small_molecule_result, validate_small_molecule_partners};
+use crate::structure::{read_structure_with_mode, ResidueRecord, StructureView};
 use crate::types::{
     DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContacts, DockQNativeContact,
-    DockQPartners, DockQResult,
+    DockQMode, DockQPartners, DockQResult,
 };
 
 const CLASH_CUTOFF: f64 = 2.0;
 
+/// Computes DockQ metrics from in-memory, already-parsed structures.
+///
+/// The function derives `fnat`, `irmsd`, `lrmsd`, and the final DockQ score
+/// with no automatic chain remapping performed. The same partner definitions are
+/// applied to both the native and model structures.
+///
+/// # Errors
+///
+/// Returns [`DockQError`] if:
+/// - a required chain is missing,
+/// - a chain cannot be aligned through identical residues,
+/// - the native structure contains no native receptor/ligand contacts,
+/// - an RMSD cannot be computed.
 pub fn compute_dockq(
-    reference: &PDB,
+    native: &PDB,
     model: &PDB,
     partners: &DockQPartners,
     config: &DockQConfig,
 ) -> Result<DockQResult, DockQError> {
     validate_partners(partners)?;
 
-    let native_view = StructureView::from_pdb(reference);
+    let native_view = StructureView::from_pdb(native);
     let model_view = StructureView::from_pdb(model);
 
-    let native_receptor =
-        select_partner(&native_view, &partners.receptor, "reference", "receptor")?;
+    let native_receptor = select_partner(&native_view, &partners.receptor, "native", "receptor")?;
     let model_receptor = select_partner(&model_view, &partners.receptor, "model", "receptor")?;
-    let native_ligand = select_partner(&native_view, &partners.ligand, "reference", "ligand")?;
+    let native_ligand = select_partner(&native_view, &partners.ligand, "native", "ligand")?;
     let model_ligand = select_partner(&model_view, &partners.ligand, "model", "ligand")?;
 
     let contact_threshold_sq = config.contact_cutoff * config.contact_cutoff;
     let interface_threshold_sq = config.interface_cutoff * config.interface_cutoff;
-    let full_native_receptor: Vec<ResidueRecord> = native_receptor
-        .iter()
-        .flat_map(|chain| chain.iter().cloned())
-        .collect();
-    let full_native_ligand: Vec<ResidueRecord> = native_ligand
-        .iter()
-        .flat_map(|chain| chain.iter().cloned())
-        .collect();
-    let native_contact_count = count_native_contacts(
-        &full_native_receptor,
-        &full_native_ligand,
-        contact_threshold_sq,
-    );
-    if native_contact_count == 0 {
-        return Err(DockQError::NoNativeContacts);
+    let full_native_receptor = flatten_partner(&native_receptor);
+    let full_model_receptor = flatten_partner(&model_receptor);
+    let full_native_ligand = flatten_partner(&native_ligand);
+    let full_model_ligand = flatten_partner(&model_ligand);
+
+    match config.mode {
+        DockQMode::Standard | DockQMode::CapriPeptide => {
+            let native_contact_count =
+                count_native_contacts(&full_native_receptor, &full_native_ligand, contact_threshold_sq);
+            if native_contact_count == 0 {
+                return Err(DockQError::NoNativeContacts);
+            }
+
+            let aligned_receptor = align_partner_group(&model_receptor, &native_receptor)?;
+            let aligned_ligand = align_partner_group(&model_ligand, &native_ligand)?;
+            let stage_stats = compute_stage_stats(
+                &aligned_receptor,
+                &aligned_ligand,
+                contact_threshold_sq,
+                interface_threshold_sq,
+                CLASH_CUTOFF * CLASH_CUTOFF,
+                interface_definition_for_mode(config.mode),
+            );
+
+            let irmsd = compute_irmsd(
+                &aligned_receptor,
+                &aligned_ligand,
+                &stage_stats.receptor_interface,
+                &stage_stats.ligand_interface,
+            )?;
+            let lrmsd = compute_lrmsd(&aligned_receptor, &aligned_ligand)?;
+            let fnat = stage_stats.contact_stats.shared_contacts as f64 / native_contact_count as f64;
+
+            Ok(DockQResult {
+                dockq: dockq_formula(fnat, irmsd, lrmsd),
+                fnat,
+                irmsd,
+                lrmsd,
+                native_contacts: native_contact_count,
+                model_contacts: stage_stats.contact_stats.model_contacts,
+                shared_contacts: stage_stats.contact_stats.shared_contacts,
+                nonnative_contacts: stage_stats.contact_stats.nonnative_contacts,
+                clashes: stage_stats.clashes,
+            })
+        }
+        DockQMode::SmallMolecule => {
+            validate_small_molecule_partners(
+                &full_native_receptor,
+                &full_model_receptor,
+                &full_native_ligand,
+                &full_model_ligand,
+            )?;
+            let aligned_receptor = align_partner_group(&model_receptor, &native_receptor)?;
+            compute_small_molecule_result(
+                &aligned_receptor,
+                &full_native_ligand,
+                &full_model_ligand,
+                interface_threshold_sq,
+            )
+        }
     }
+}
 
-    let aligned_receptor = align_partner_group(&model_receptor, &native_receptor)?;
-    let aligned_ligand = align_partner_group(&model_ligand, &native_ligand)?;
-    let stage_stats = compute_stage_stats(
-        &aligned_receptor,
-        &aligned_ligand,
-        contact_threshold_sq,
-        interface_threshold_sq,
-        CLASH_CUTOFF * CLASH_CUTOFF,
-    );
+fn flatten_partner(partner: &[Vec<ResidueRecord>]) -> Vec<ResidueRecord> {
+    partner
+        .iter()
+        .flat_map(|chain| chain.iter().cloned())
+        .collect()
+}
 
-    let irmsd = compute_irmsd(
-        &aligned_receptor,
-        &aligned_ligand,
-        &stage_stats.receptor_interface,
-        &stage_stats.ligand_interface,
-    )?;
-    let lrmsd = compute_lrmsd(&aligned_receptor, &aligned_ligand)?;
-    let fnat = stage_stats.contact_stats.shared_contacts as f64 / native_contact_count as f64;
-
-    Ok(DockQResult {
-        dockq: dockq_formula(fnat, irmsd, lrmsd),
-        fnat,
-        irmsd,
-        lrmsd,
-        native_contacts: native_contact_count,
-        model_contacts: stage_stats.contact_stats.model_contacts,
-        shared_contacts: stage_stats.contact_stats.shared_contacts,
-        nonnative_contacts: stage_stats.contact_stats.nonnative_contacts,
-        clashes: stage_stats.clashes,
-    })
+fn interface_definition_for_mode(mode: DockQMode) -> InterfaceDefinition {
+    match mode {
+        DockQMode::CapriPeptide => InterfaceDefinition::RepresentativeAtom,
+        DockQMode::Standard | DockQMode::SmallMolecule => InterfaceDefinition::AllAtom,
+    }
 }
 
 fn map_native_contact(
@@ -109,33 +151,39 @@ fn map_aligned_contact(
     }
 }
 
+/// Extracts the residue-level contact sets behind a DockQ calculation.
+///
+/// It computes the same as [`compute_dockq`], but returns the residue pairs
+/// for the native contacts, model contacts, shared contacts, non-native contacts,
+/// and clashes.
+/// The returned vectors have same sizes as [`DockQResult`].
+///
+/// # Errors
+///
+/// Same error conditions as [`compute_dockq`].
 pub fn extract_contacts(
-    reference: &PDB,
+    native: &PDB,
     model: &PDB,
     partners: &DockQPartners,
     config: &DockQConfig,
 ) -> Result<DockQContacts, DockQError> {
     validate_partners(partners)?;
+    if matches!(config.mode, DockQMode::SmallMolecule) {
+        return Ok(DockQContacts::default());
+    }
 
-    let native_view = StructureView::from_pdb(reference);
+    let native_view = StructureView::from_pdb(native);
     let model_view = StructureView::from_pdb(model);
 
-    let native_receptor =
-        select_partner(&native_view, &partners.receptor, "reference", "receptor")?;
+    let native_receptor = select_partner(&native_view, &partners.receptor, "native", "receptor")?;
     let model_receptor = select_partner(&model_view, &partners.receptor, "model", "receptor")?;
-    let native_ligand = select_partner(&native_view, &partners.ligand, "reference", "ligand")?;
+    let native_ligand = select_partner(&native_view, &partners.ligand, "native", "ligand")?;
     let model_ligand = select_partner(&model_view, &partners.ligand, "model", "ligand")?;
 
     let contact_threshold_sq = config.contact_cutoff * config.contact_cutoff;
     let interface_threshold_sq = config.interface_cutoff * config.interface_cutoff;
-    let full_native_receptor: Vec<ResidueRecord> = native_receptor
-        .iter()
-        .flat_map(|chain| chain.iter().cloned())
-        .collect();
-    let full_native_ligand: Vec<ResidueRecord> = native_ligand
-        .iter()
-        .flat_map(|chain| chain.iter().cloned())
-        .collect();
+    let full_native_receptor = flatten_partner(&native_receptor);
+    let full_native_ligand = flatten_partner(&native_ligand);
 
     let mut collector = PairIndexCollector::default();
     let native_contact_count = count_native_contacts_with_collector(
@@ -156,6 +204,7 @@ pub fn extract_contacts(
         contact_threshold_sq,
         interface_threshold_sq,
         CLASH_CUTOFF * CLASH_CUTOFF,
+        interface_definition_for_mode(config.mode),
         &mut collector,
     );
 
@@ -188,43 +237,124 @@ pub fn extract_contacts(
     })
 }
 
+/// Reads two structures from disk and computes DockQ for one explicit interface.
+///
+/// It loads the native and model structures from path then delegates
+/// to [`compute_dockq`].
+/// Supported file formats are PDB and mmCIF.
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use dockq_rs::{compute_dockq_from_files, DockQConfig, DockQPartners};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let result = compute_dockq_from_files(
+///     "testdata/regression/native.pdb",
+///     "testdata/regression/model.pdb",
+///     &DockQPartners {
+///         receptor: "A".into(),
+///         ligand: "B".into(),
+///     },
+///     &DockQConfig::default(),
+/// )?;
+///
+/// println!(
+///     "DockQ={:.3} fnat={:.3} iRMSD={:.3} LRMSD={:.3}",
+///     result.dockq, result.fnat, result.irmsd, result.lrmsd
+/// );
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns [`DockQError`] if:
+/// - either file cannot be read,
+/// - partner groups are invalid,
+/// - required chains are missing,
+/// - alignment fails,
+/// - the native interface contains no native contacts.
 pub fn compute_dockq_from_files(
-    reference_path: &str,
+    native_path: &str,
     model_path: &str,
     partners: &DockQPartners,
     config: &DockQConfig,
 ) -> Result<DockQResult, DockQError> {
-    let reference = read_structure(reference_path)?;
-    let model = read_structure(model_path)?;
-    compute_dockq(&reference, &model, partners, config)
+    let native = read_structure_with_mode(native_path, config.mode)?;
+    let model = read_structure_with_mode(model_path, config.mode)?;
+    compute_dockq(&native, &model, partners, config)
 }
 
+/// Get residue-level contact sets from two structures paths.
+///
+/// Same as [`extract_contacts`] for files.
+///
+/// # Errors
+///
+/// Same error conditions as [`compute_dockq_from_files`].
 pub fn extract_contacts_from_files(
-    reference_path: &str,
+    native_path: &str,
     model_path: &str,
     partners: &DockQPartners,
     config: &DockQConfig,
 ) -> Result<DockQContacts, DockQError> {
-    let reference = read_structure(reference_path)?;
-    let model = read_structure(model_path)?;
-    extract_contacts(&reference, &model, partners, config)
+    let native = read_structure_with_mode(native_path, config.mode)?;
+    let model = read_structure_with_mode(model_path, config.mode)?;
+    extract_contacts(&native, &model, partners, config)
 }
 
+/// Scores all model files against one native structure in parallel.
+///
+/// Returned vector has a same order as `pdb_file_names` parameter.
+///
+/// # Examples
+///
+/// ```rust,no_run
+/// use dockq_rs::{all_dockq, DockQConfig, DockQPartners};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let results = all_dockq(
+///     "native.cif",
+///     &["model_1.pdb".into(), "model_2.pdb".into()],
+///     "models",
+///     &DockQPartners {
+///         receptor: "A".into(),
+///         ligand: "B".into(),
+///     },
+///     &DockQConfig::default(),
+/// )?;
+///
+/// for batch_result in results {
+///     match batch_result.result {
+///         Ok(score) => println!("{} => {:.3}", batch_result.model, score.dockq),
+///         Err(err) => println!("{} => error: {}", batch_result.model, err),
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Returns [`DockQError`] when the native structure cannot be read.
+/// Any failure while reading or scoring an individual model is
+/// captured inside the corresponding [`DockQBatchResult`].
 pub fn all_dockq(
-    reference_path: &str,
+    native_path: &str,
     pdb_file_names: &[String],
     input_dir: &str,
     partners: &DockQPartners,
     config: &DockQConfig,
 ) -> Result<Vec<DockQBatchResult>, DockQError> {
-    let reference = read_structure(reference_path)?;
+    let native = read_structure_with_mode(native_path, config.mode)?;
 
     Ok(pdb_file_names
         .par_iter()
         .map(|model_name| {
             let model_path = format!("{input_dir}/{model_name}");
-            let result = match read_structure(&model_path) {
-                Ok(model) => compute_dockq(&reference, &model, partners, config),
+            let result = match read_structure_with_mode(&model_path, config.mode) {
+                Ok(model) => compute_dockq(&native, &model, partners, config),
                 Err(err) => Err(err),
             };
             DockQBatchResult {

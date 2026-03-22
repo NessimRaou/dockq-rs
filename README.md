@@ -2,26 +2,28 @@
 
 `dockq-rs` is a standalone Rust library for computing DockQ on explicit receptor/ligand chain groups.
 
-Current scope:
+## Goals
+### Current scope:
 
 - protein and nucleic-acid style backbone RMSD handling
 - explicit receptor/ligand chain groups
+- standard DockQ plus peptide-specific CAPRI thresholds
+- symmetry-corrected small-molecule LRMSD scoring
 - `Fnat`, `iRMSD`, `LRMSD`, final `DockQ`
 - batch scoring over a directory of model files
-- fixture-based tests derived from the legacy Python DockQ repository
 
-Current non-goals:
-
-- automatic chain remapping
-- peptide-specific CAPRI mode
-- small-molecule graph-isomorphism scoring
+### Mid-term goals:
 - CLI or Python bindings
+
+### Current non-goals:
+- automatic chain remapping
 
 ## Example
 
-```rust
+```rust,no_run
 use dockq_rs::{compute_dockq_from_files, DockQConfig, DockQPartners};
 
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let result = compute_dockq_from_files(
     "native.pdb",
     "model.pdb",
@@ -31,8 +33,45 @@ let result = compute_dockq_from_files(
     },
     &DockQConfig::default(),
 )?;
+# Ok(())
+# }
 ```
 
-## Test Data
+### CAPRI peptide example
 
-The `testdata/examples` directory vendors a minimal subset of legacy DockQ fixtures so this crate can be split out into its own repository without depending on the parent `massif` tree.
+```rust,no_run
+use dockq_rs::{compute_dockq_from_files, DockQConfig, DockQPartners};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let result = compute_dockq_from_files(
+    "native_peptide_complex.pdb",
+    "model_peptide_complex.pdb",
+    &DockQPartners {
+        receptor: "A".into(),
+        ligand: "P".into(),
+    },
+    &DockQConfig::capri_peptide(),
+)?;
+# Ok(())
+# }
+```
+
+### Small-molecule example
+
+```rust,no_run
+use dockq_rs::{compute_dockq_from_files, DockQConfig, DockQPartners};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let result = compute_dockq_from_files(
+    "native_ligand_complex.cif",
+    "model_ligand_complex.cif",
+    &DockQPartners {
+        receptor: "A".into(),
+        ligand: "LIG".into(),
+    },
+    &DockQConfig::small_molecule(),
+)?;
+# Ok(())
+# }
+```
+

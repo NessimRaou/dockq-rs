@@ -81,6 +81,7 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn atom_line(
     serial: usize,
     atom_name: &str,
@@ -92,8 +93,35 @@ fn atom_line(
     z: f64,
     element: &str,
 ) -> String {
+    structure_line(
+        "ATOM",
+        serial,
+        atom_name,
+        residue_name,
+        chain_id,
+        residue_number,
+        x,
+        y,
+        z,
+        element,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn structure_line(
+    record_name: &str,
+    serial: usize,
+    atom_name: &str,
+    residue_name: &str,
+    chain_id: &str,
+    residue_number: usize,
+    x: f64,
+    y: f64,
+    z: f64,
+    element: &str,
+) -> String {
     format!(
-        "ATOM  {serial:>5} {atom_name:<4} {residue_name:>3} {chain_id:>1}{residue_number:>4}    {x:>8.3}{y:>8.3}{z:>8.3}  1.00 20.00           {element:>2}"
+        "{record_name:<6}{serial:>5} {atom_name:<4} {residue_name:>3} {chain_id:>1}{residue_number:>4}    {x:>8.3}{y:>8.3}{z:>8.3}  1.00 20.00           {element:>2}"
     )
 }
 
@@ -141,6 +169,124 @@ fn write_synthetic_contact_fixture(
     lines.push("END".to_string());
 
     fs::write(path, lines.join("\n") + "\n").expect("write synthetic PDB");
+}
+
+fn append_residue(
+    lines: &mut Vec<String>,
+    serial: &mut usize,
+    record_name: &str,
+    residue_name: &str,
+    chain_id: &str,
+    residue_number: usize,
+    atoms: &[(&str, &str, f64, f64, f64)],
+) {
+    for (atom_name, element, x, y, z) in atoms {
+        lines.push(structure_line(
+            record_name,
+            *serial,
+            atom_name,
+            residue_name,
+            chain_id,
+            residue_number,
+            *x,
+            *y,
+            *z,
+            element,
+        ));
+        *serial += 1;
+    }
+}
+
+fn write_structure_fixture(path: &std::path::Path, residue_blocks: &[Vec<String>]) {
+    let mut lines = Vec::new();
+    for block in residue_blocks {
+        lines.extend(block.iter().cloned());
+        lines.push("TER".to_string());
+    }
+    lines.push("END".to_string());
+    fs::write(path, lines.join("\n") + "\n").expect("write synthetic structure");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn atom_site_line(
+    group: &str,
+    atom_id: usize,
+    element: &str,
+    atom_name: &str,
+    residue_name: &str,
+    label_asym_id: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    auth_asym_id: &str,
+) -> String {
+    format!(
+        "{group} {atom_id} {element} {atom_name} . {residue_name} {label_asym_id} 1 ? {x:.3} {y:.3} {z:.3} 1.00 20.00 ? 1 {auth_asym_id}"
+    )
+}
+
+fn write_small_molecule_mmcif_fixture(path: &std::path::Path, ligand_x_shift: f64) {
+    let lines = vec![
+        "data_small_molecule".to_string(),
+        "#".to_string(),
+        "loop_".to_string(),
+        "_atom_site.group_PDB".to_string(),
+        "_atom_site.id".to_string(),
+        "_atom_site.type_symbol".to_string(),
+        "_atom_site.label_atom_id".to_string(),
+        "_atom_site.label_alt_id".to_string(),
+        "_atom_site.label_comp_id".to_string(),
+        "_atom_site.label_asym_id".to_string(),
+        "_atom_site.label_seq_id".to_string(),
+        "_atom_site.pdbx_PDB_ins_code".to_string(),
+        "_atom_site.Cartn_x".to_string(),
+        "_atom_site.Cartn_y".to_string(),
+        "_atom_site.Cartn_z".to_string(),
+        "_atom_site.occupancy".to_string(),
+        "_atom_site.B_iso_or_equiv".to_string(),
+        "_atom_site.pdbx_formal_charge".to_string(),
+        "_atom_site.auth_seq_id".to_string(),
+        "_atom_site.auth_asym_id".to_string(),
+        atom_site_line("ATOM", 1, "C", "CA", "ALA", "A", 0.0, 0.0, 0.0, "A"),
+        atom_site_line(
+            "HETATM",
+            2,
+            "O",
+            "O1",
+            "LIG",
+            "L",
+            ligand_x_shift,
+            0.0,
+            2.0,
+            "A",
+        ),
+        atom_site_line(
+            "HETATM",
+            3,
+            "C",
+            "C1",
+            "LIG",
+            "L",
+            -1.2 + ligand_x_shift,
+            0.0,
+            2.0,
+            "A",
+        ),
+        atom_site_line(
+            "HETATM",
+            4,
+            "C",
+            "C2",
+            "LIG",
+            "L",
+            1.2 + ligand_x_shift,
+            0.0,
+            2.0,
+            "A",
+        ),
+        "#".to_string(),
+    ];
+    fs::write(path, lines.join("\n") + "\n").expect("write synthetic mmCIF");
 }
 
 #[test]
@@ -266,7 +412,41 @@ fn batch_fixture_preserves_order_and_matches_batch_dockq_values() {
 }
 
 #[test]
-fn batch_outlier_model_73_matches_python_reference_irmsd() {
+fn batch_fixture_max_dockq_delta_stays_below_one_e_minus_six() {
+    let expected: BatchExpected = read_json("testdata/batch/expected.json");
+    let results = all_dockq(
+        &fixture(&format!("testdata/{}", expected.native)),
+        &expected.model,
+        &fixture("testdata/batch/models"),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &default_config(),
+    )
+    .expect("batch DockQ computation should succeed");
+
+    let max_delta = results
+        .iter()
+        .enumerate()
+        .map(|(index, batch_result)| {
+            let actual = batch_result
+                .result
+                .as_ref()
+                .unwrap_or_else(|err| panic!("batch result {} failed unexpectedly: {}", index + 1, err))
+                .dockq;
+            (actual - expected.best_dockq[index]).abs()
+        })
+        .fold(0.0_f64, f64::max);
+
+    assert!(
+        max_delta <= 1e-6,
+        "maximum batch DockQ delta {max_delta:.12} exceeded 1e-6"
+    );
+}
+
+#[test]
+fn batch_outlier_model_73_matches_reference_irmsd() {
     let expected: RegressionExpected = read_json("testdata/batch/dockq_results/res_73.json");
     let expected_interface = expected
         .best_result
@@ -291,7 +471,7 @@ fn batch_outlier_model_73_matches_python_reference_irmsd() {
 }
 
 #[test]
-fn batch_reflection_axis_outlier_model_29_matches_python_reference_irmsd() {
+fn batch_reflection_axis_outlier_model_29_matches_reference_irmsd() {
     let expected: RegressionExpected = read_json("testdata/batch/dockq_results/res_29.json");
     let expected_interface = expected
         .best_result
@@ -467,4 +647,411 @@ fn extracted_contact_set_sizes_match_reported_counts() {
     assert_eq!(contacts.shared_contacts.len(), result.shared_contacts);
     assert_eq!(contacts.nonnative_contacts.len(), result.nonnative_contacts);
     assert_eq!(contacts.clashes.len(), result.clashes);
+}
+
+#[test]
+fn capri_peptide_mode_uses_tighter_contact_cutoff() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path = std::env::temp_dir().join(format!("dockq_capri_native_{unique}.pdb"));
+    let model_path = std::env::temp_dir().join(format!("dockq_capri_model_{unique}.pdb"));
+
+    let mut native_receptor = Vec::new();
+    let mut native_ligand = Vec::new();
+    let mut model_receptor = Vec::new();
+    let mut model_ligand = Vec::new();
+    let mut serial = 1;
+    append_residue(
+        &mut native_receptor,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut native_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        2,
+        &[("CA", "C", 4.5, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut native_ligand,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "B",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    serial = 1;
+    append_residue(
+        &mut model_receptor,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut model_ligand,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "B",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+
+    write_structure_fixture(
+        &native_path,
+        &[native_receptor.clone(), native_ligand.clone()],
+    );
+    write_structure_fixture(&model_path, &[model_receptor, model_ligand]);
+
+    let standard = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &default_config(),
+    )
+    .expect("standard DockQ should succeed for CAPRI threshold fixture");
+    let capri = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &DockQConfig::capri_peptide(),
+    )
+    .expect("CAPRI DockQ should succeed for CAPRI threshold fixture");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert_eq!(standard.native_contacts, 2);
+    assert_eq!(standard.shared_contacts, 1);
+    assert_close(standard.fnat, 0.5, 1e-12);
+
+    assert_eq!(capri.native_contacts, 1);
+    assert_eq!(capri.shared_contacts, 1);
+    assert_close(capri.fnat, 1.0, 1e-12);
+}
+
+#[test]
+fn capri_peptide_mode_uses_cb_ca_interface_definition() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path =
+        std::env::temp_dir().join(format!("dockq_capri_interface_native_{unique}.pdb"));
+    let model_path = std::env::temp_dir().join(format!("dockq_capri_interface_model_{unique}.pdb"));
+
+    let mut native_receptor = Vec::new();
+    let mut native_ligand = Vec::new();
+    let mut model_receptor = Vec::new();
+    let mut model_ligand = Vec::new();
+    let mut serial = 1;
+    append_residue(
+        &mut native_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0), ("CB", "C", 1.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut native_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        2,
+        &[
+            ("CA", "C", 20.0, 2.0, 0.0),
+            ("CB", "C", 21.0, 2.0, 0.0),
+            ("CG", "C", 24.0, 2.0, 0.0),
+        ],
+    );
+    append_residue(
+        &mut native_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        3,
+        &[("CA", "C", 40.0, 0.0, 1.0), ("CB", "C", 41.0, 0.0, 1.0)],
+    );
+    append_residue(
+        &mut native_ligand,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "B",
+        1,
+        &[("CA", "C", 0.0, 0.0, 6.0), ("CB", "C", 1.0, 0.0, 6.0)],
+    );
+    append_residue(
+        &mut native_ligand,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "B",
+        2,
+        &[
+            ("CA", "C", 20.0, 2.0, 10.0),
+            ("CB", "C", 21.0, 2.0, 10.0),
+            ("CG", "C", 24.0, 2.0, 3.0),
+        ],
+    );
+
+    serial = 1;
+    append_residue(
+        &mut model_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0), ("CB", "C", 1.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut model_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        2,
+        &[
+            ("CA", "C", 20.0, 2.0, 0.0),
+            ("CB", "C", 21.0, 2.0, 0.0),
+            ("CG", "C", 24.0, 2.0, 0.0),
+        ],
+    );
+    append_residue(
+        &mut model_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        3,
+        &[("CA", "C", 40.0, 0.0, 1.0), ("CB", "C", 41.0, 0.0, 1.0)],
+    );
+    append_residue(
+        &mut model_ligand,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "B",
+        1,
+        &[("CA", "C", 0.0, 0.0, 6.0), ("CB", "C", 1.0, 0.0, 6.0)],
+    );
+    append_residue(
+        &mut model_ligand,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "B",
+        2,
+        &[
+            ("CA", "C", 20.0, 7.0, 10.0),
+            ("CB", "C", 21.0, 7.0, 10.0),
+            ("CG", "C", 24.0, 7.0, 3.0),
+        ],
+    );
+
+    write_structure_fixture(
+        &native_path,
+        &[native_receptor.clone(), native_ligand.clone()],
+    );
+    write_structure_fixture(&model_path, &[model_receptor, model_ligand]);
+
+    let standard = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &default_config(),
+    )
+    .expect("standard DockQ should succeed for CAPRI interface fixture");
+    let capri = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &DockQConfig::capri_peptide(),
+    )
+    .expect("CAPRI DockQ should succeed for CAPRI interface fixture");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert!(standard.irmsd > 0.5);
+    assert_close(capri.irmsd, 0.0, 1e-12);
+    assert_close(capri.dockq, 0.617_502_458_210_416_7, 1e-6);
+    assert_close(capri.lrmsd, 3.535_533_905_932_995, 1e-6);
+}
+
+#[test]
+fn small_molecule_mode_symmetry_corrects_equivalent_atoms() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path =
+        std::env::temp_dir().join(format!("dockq_small_molecule_native_{unique}.pdb"));
+    let model_path = std::env::temp_dir().join(format!("dockq_small_molecule_model_{unique}.pdb"));
+
+    let mut native_receptor = Vec::new();
+    let mut native_ligand = Vec::new();
+    let mut model_receptor = Vec::new();
+    let mut model_ligand = Vec::new();
+    let mut serial = 1;
+    append_residue(
+        &mut native_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut native_ligand,
+        &mut serial,
+        "HETATM",
+        "LIG",
+        "B",
+        1,
+        &[
+            ("O1", "O", 0.0, 0.0, 2.0),
+            ("C1", "C", -1.2, 0.0, 2.0),
+            ("C2", "C", 1.2, 0.0, 2.0),
+        ],
+    );
+
+    serial = 1;
+    append_residue(
+        &mut model_receptor,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut model_ligand,
+        &mut serial,
+        "HETATM",
+        "LIG",
+        "B",
+        1,
+        &[
+            ("O1", "O", 0.0, 0.0, 2.0),
+            ("C1", "C", 1.2, 0.0, 2.0),
+            ("C2", "C", -1.2, 0.0, 2.0),
+        ],
+    );
+
+    write_structure_fixture(
+        &native_path,
+        &[native_receptor.clone(), native_ligand.clone()],
+    );
+    write_structure_fixture(&model_path, &[model_receptor, model_ligand]);
+
+    let result = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &DockQConfig::small_molecule(),
+    )
+    .expect("small-molecule DockQ should symmetry-correct equivalent atoms");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert_close(result.lrmsd, 0.0, 1e-12);
+    assert_close(result.dockq, 2.0 / 3.0, 1e-12);
+    assert_close(result.fnat, 0.0, 1e-12);
+    assert_close(result.irmsd, 0.0, 1e-12);
+}
+
+#[test]
+fn small_molecule_mode_uses_mmcif_label_asym_ids_for_ligands() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path = std::env::temp_dir().join(format!("dockq_small_molecule_native_{unique}.cif"));
+    let model_path = std::env::temp_dir().join(format!("dockq_small_molecule_model_{unique}.cif"));
+    write_small_molecule_mmcif_fixture(&native_path, 0.0);
+    write_small_molecule_mmcif_fixture(&model_path, 0.0);
+
+    let result = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "L".to_string(),
+        },
+        &DockQConfig::small_molecule(),
+    )
+    .expect("small-molecule mmCIF ligand should be accessible through label_asym_id");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert_close(result.lrmsd, 0.0, 1e-12);
+    assert_close(result.dockq, 2.0 / 3.0, 1e-12);
+}
+
+#[test]
+fn small_molecule_shifted_mmcif_matches_expected_under_one_e_minus_six() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path = std::env::temp_dir().join(format!("dockq_shifted_native_{unique}.cif"));
+    let shifted_model_path =
+        std::env::temp_dir().join(format!("dockq_shifted_model_{unique}.cif"));
+    write_small_molecule_mmcif_fixture(&native_path, 0.0);
+    write_small_molecule_mmcif_fixture(&shifted_model_path, 0.4);
+
+    let result = compute_dockq_from_files(
+        &native_path.to_string_lossy(),
+        &shifted_model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "L".to_string(),
+        },
+        &DockQConfig::small_molecule(),
+    )
+    .expect("shifted synthetic mmCIF small-molecule DockQ should succeed");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&shifted_model_path);
+
+    assert_close(result.dockq, 0.665_930_120_149_150_7, 1e-6);
+    assert_close(result.lrmsd, 0.4, 1e-6);
 }
