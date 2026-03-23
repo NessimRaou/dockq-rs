@@ -12,11 +12,12 @@ mod types;
 
 pub use error::DockQError;
 pub use pipeline::{
-    all_dockq, all_interfaces_contacts, all_interfaces_contacts_from_files, compute_dockq,
-    compute_dockq_from_files, extract_contacts, extract_contacts_from_files,
+    all_dockq, all_interfaces_contacts, all_interfaces_contacts_from_files, compare_contacts,
+    compare_contacts_from_files, compute_dockq, compute_dockq_from_files, extract_contacts,
+    extract_contacts_from_files,
 };
 pub use types::{
-    DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContacts,
+    DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContact, DockQContacts,
     DockQInterfaceContactsResult, DockQMode, DockQNativeContact, DockQPartners, DockQResult,
     ResidueKey,
 };

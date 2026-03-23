@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dockq_rs::{
     all_dockq, all_interfaces_contacts, all_interfaces_contacts_from_files,
-    compute_dockq_from_files, extract_contacts_from_files, DockQConfig, DockQError, DockQPartners,
-    ResidueKey,
+    compare_contacts_from_files, compute_dockq_from_files, extract_contacts_from_files,
+    DockQConfig, DockQPartners, ResidueKey,
 };
 use pdbtbx::{ReadOptions, StrictnessLevel};
 use serde::Deserialize;
@@ -591,7 +591,60 @@ fn fnat_uses_full_native_contact_denominator_before_alignment() {
 }
 
 #[test]
-fn extracted_contacts_return_actual_residue_pairs_for_synthetic_case() {
+fn extract_contacts_from_files_returns_single_structure_contact_pairs() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let structure_path =
+        std::env::temp_dir().join(format!("dockq_structure_contacts_{unique}.pdb"));
+
+    write_synthetic_contact_fixture(&structure_path, &[("GLY", 1, 4.0), ("ALA", 2, 0.0)], 2.0);
+
+    let contacts = extract_contacts_from_files(
+        &structure_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "B".to_string(),
+        },
+        &default_config(),
+    )
+    .expect("single-structure contact extraction should succeed");
+
+    let _ = fs::remove_file(&structure_path);
+
+    assert_eq!(contacts.len(), 2);
+    assert_eq!(
+        contacts[0].receptor,
+        ResidueKey {
+            chain_id: "A".to_string(),
+            residue_number: 1,
+            insertion_code: None,
+            residue_name: "GLY".to_string(),
+        }
+    );
+    assert_eq!(
+        contacts[1].receptor,
+        ResidueKey {
+            chain_id: "A".to_string(),
+            residue_number: 2,
+            insertion_code: None,
+            residue_name: "ALA".to_string(),
+        }
+    );
+    assert_eq!(
+        contacts[0].ligand,
+        ResidueKey {
+            chain_id: "B".to_string(),
+            residue_number: 1,
+            insertion_code: None,
+            residue_name: "GLY".to_string(),
+        }
+    );
+}
+
+#[test]
+fn compare_contacts_return_actual_residue_pairs_for_synthetic_case() {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock should be after unix epoch")
@@ -602,7 +655,7 @@ fn extracted_contacts_return_actual_residue_pairs_for_synthetic_case() {
     write_synthetic_contact_fixture(&native_path, &[("GLY", 1, 4.0), ("ALA", 2, 0.0)], 2.0);
     write_synthetic_contact_fixture(&model_path, &[("ALA", 2, 0.0)], 2.0);
 
-    let contacts = extract_contacts_from_files(
+    let contacts = compare_contacts_from_files(
         &native_path.to_string_lossy(),
         &model_path.to_string_lossy(),
         &DockQPartners {
@@ -677,16 +730,12 @@ fn all_interfaces_contacts_runs_extraction_on_each_discovered_chain_couple() {
         .as_nanos();
     let native_path =
         std::env::temp_dir().join(format!("dockq_all_interfaces_native_{unique}.pdb"));
-    let model_path = std::env::temp_dir().join(format!("dockq_all_interfaces_model_{unique}.pdb"));
     write_three_chain_interface_fixture(&native_path);
-    write_three_chain_interface_fixture(&model_path);
 
     let native = read_pdb_fixture(&native_path.to_string_lossy());
-    let model = read_pdb_fixture(&model_path.to_string_lossy());
-    let results = all_interfaces_contacts(&native, &model, &default_config());
+    let results = all_interfaces_contacts(&native, &default_config());
 
     let _ = fs::remove_file(&native_path);
-    let _ = fs::remove_file(&model_path);
 
     assert_eq!(results.len(), 3);
     assert_eq!(results[0].partners.receptor, "A");
@@ -699,17 +748,17 @@ fn all_interfaces_contacts_runs_extraction_on_each_discovered_chain_couple() {
     let ab = results[0]
         .result
         .as_ref()
-        .expect("A/B interface should produce native contacts");
-    assert_eq!(ab.native_contacts.len(), 1);
-    assert_eq!(ab.model_contacts.len(), 1);
-    assert_eq!(ab.shared_contacts.len(), 1);
-    assert_eq!(ab.nonnative_contacts.len(), 0);
+        .expect("A/B interface should produce contacts");
+    assert_eq!(ab.len(), 1);
+    assert_eq!(ab[0].receptor.chain_id, "A");
+    assert_eq!(ab[0].ligand.chain_id, "B");
 
     for pair_result in results.iter().skip(1) {
-        match &pair_result.result {
-            Err(DockQError::NoNativeContacts) => {}
-            other => panic!("expected NoNativeContacts for non-contacting pairs, got {other:?}"),
-        }
+        let contacts = pair_result
+            .result
+            .as_ref()
+            .expect("single-structure interface extraction should not fail");
+        assert!(contacts.is_empty());
     }
 }
 
@@ -721,30 +770,22 @@ fn all_interfaces_contacts_from_files_matches_in_memory_variant() {
         .as_nanos();
     let native_path =
         std::env::temp_dir().join(format!("dockq_all_interfaces_files_native_{unique}.pdb"));
-    let model_path =
-        std::env::temp_dir().join(format!("dockq_all_interfaces_files_model_{unique}.pdb"));
     write_three_chain_interface_fixture(&native_path);
-    write_three_chain_interface_fixture(&model_path);
 
     let native = read_pdb_fixture(&native_path.to_string_lossy());
-    let model = read_pdb_fixture(&model_path.to_string_lossy());
-    let direct = all_interfaces_contacts(&native, &model, &default_config());
-    let from_files = all_interfaces_contacts_from_files(
-        &native_path.to_string_lossy(),
-        &model_path.to_string_lossy(),
-        &default_config(),
-    )
-    .expect("all_interfaces_contacts_from_files should succeed for readable files");
+    let direct = all_interfaces_contacts(&native, &default_config());
+    let from_files =
+        all_interfaces_contacts_from_files(&native_path.to_string_lossy(), &default_config())
+            .expect("all_interfaces_contacts_from_files should succeed for readable files");
 
     let _ = fs::remove_file(&native_path);
-    let _ = fs::remove_file(&model_path);
 
     assert_eq!(from_files.len(), direct.len());
     for (from_files_result, direct_result) in from_files.iter().zip(direct.iter()) {
         assert_eq!(from_files_result.partners, direct_result.partners);
         match (&from_files_result.result, &direct_result.result) {
             (Ok(from_files_contacts), Ok(direct_contacts)) => {
-                assert_eq!(from_files_contacts, direct_contacts);
+                assert_eq!(from_files_contacts, direct_contacts)
             }
             (Err(from_files_err), Err(direct_err)) => {
                 assert_eq!(from_files_err.to_string(), direct_err.to_string());
@@ -766,7 +807,7 @@ fn extracted_contact_set_sizes_match_reported_counts() {
         &default_config(),
     )
     .expect("regression DockQ computation should succeed");
-    let contacts = extract_contacts_from_files(
+    let contacts = compare_contacts_from_files(
         &fixture("testdata/regression/native.pdb"),
         &fixture("testdata/regression/model.pdb"),
         &DockQPartners {

@@ -104,15 +104,18 @@ pub struct DockQInterfaceContactsResult {
     /// Scored receptor/ligand interface.
     pub partners: DockQPartners,
     /// Contact extraction result for this interface.
-    pub result: Result<DockQContacts, DockQError>,
+    pub result: Result<Vec<DockQContact>, DockQError>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-/// Native receptor/ligand residue pair.
-pub struct DockQNativeContact {
+/// Receptor/ligand residue pair found in one structure.
+pub struct DockQContact {
     pub receptor: ResidueKey,
     pub ligand: ResidueKey,
 }
+
+/// Backward-compatible alias for a single-structure contact pair.
+pub type DockQNativeContact = DockQContact;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// Residue pair tracked across model/native aligned coordinates.
@@ -133,7 +136,7 @@ pub struct DockQAlignedContact {
 /// Same size vectors as [`DockQResult`] counts.
 pub struct DockQContacts {
     /// All native receptor/ligand contacts found.
-    pub native_contacts: Vec<DockQNativeContact>,
+    pub native_contacts: Vec<DockQContact>,
     /// All model contacts found between aligned residues.
     pub model_contacts: Vec<DockQAlignedContact>,
     /// Contact shared between model and native.

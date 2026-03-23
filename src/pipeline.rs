@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use pdbtbx::PDB;
 use rayon::prelude::*;
 
@@ -15,8 +13,8 @@ use crate::scores::{compute_irmsd, compute_lrmsd, dockq_formula};
 use crate::small_molecule::{compute_small_molecule_result, validate_small_molecule_partners};
 use crate::structure::{read_structure_with_mode, ResidueRecord, StructureView};
 use crate::types::{
-    DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContacts,
-    DockQInterfaceContactsResult, DockQMode, DockQNativeContact, DockQPartners, DockQResult,
+    DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContact, DockQContacts,
+    DockQInterfaceContactsResult, DockQMode, DockQPartners, DockQResult,
 };
 
 const CLASH_CUTOFF: f64 = 2.0;
@@ -133,12 +131,12 @@ fn interface_definition_for_mode(mode: DockQMode) -> InterfaceDefinition {
     }
 }
 
-fn map_native_contact(
+fn map_contact(
     receptor: &[ResidueRecord],
     ligand: &[ResidueRecord],
     pair: ResiduePairIndices,
-) -> DockQNativeContact {
-    DockQNativeContact {
+) -> DockQContact {
+    DockQContact {
         receptor: receptor[pair.receptor].key.clone(),
         ligand: ligand[pair.ligand].key.clone(),
     }
@@ -157,17 +155,73 @@ fn map_aligned_contact(
     }
 }
 
+fn extract_partner_contacts(
+    receptor: &[ResidueRecord],
+    ligand: &[ResidueRecord],
+    contact_threshold_sq: f64,
+) -> Vec<DockQContact> {
+    let mut collector = PairIndexCollector::default();
+    let _ = count_native_contacts_with_collector(
+        receptor,
+        ligand,
+        contact_threshold_sq,
+        &mut collector,
+    );
+    collector
+        .native_contacts
+        .into_iter()
+        .map(|pair| map_contact(receptor, ligand, pair))
+        .collect()
+}
+
+fn extract_structure_contacts(
+    structure: &PDB,
+    partners: &DockQPartners,
+    config: &DockQConfig,
+    structure_role: &'static str,
+) -> Result<Vec<DockQContact>, DockQError> {
+    validate_partners(partners)?;
+    let view = StructureView::from_pdb(structure);
+    let receptor = select_partner(&view, &partners.receptor, structure_role, "receptor")?;
+    let ligand = select_partner(&view, &partners.ligand, structure_role, "ligand")?;
+    let full_receptor = flatten_partner(&receptor);
+    let full_ligand = flatten_partner(&ligand);
+    let contact_threshold_sq = config.contact_cutoff * config.contact_cutoff;
+
+    Ok(extract_partner_contacts(
+        &full_receptor,
+        &full_ligand,
+        contact_threshold_sq,
+    ))
+}
+
+/// Extracts residue-level contacts from one structure and one explicit interface.
+///
+/// The returned residue pairs are computed directly from the provided structure
+/// and partner groups, with no native/model comparison or alignment step.
+///
+/// # Errors
+///
+/// Returns [`DockQError`] if partner groups are invalid or a required chain is missing.
+pub fn extract_contacts(
+    structure: &PDB,
+    partners: &DockQPartners,
+    config: &DockQConfig,
+) -> Result<Vec<DockQContact>, DockQError> {
+    extract_structure_contacts(structure, partners, config, "structure")
+}
+
 /// Extracts the residue-level contact sets behind a DockQ calculation.
 ///
-/// It computes the same as [`compute_dockq`], but returns the residue pairs
-/// for the native contacts, model contacts, shared contacts, non-native contacts,
-/// and clashes.
+/// It computes the same contact comparison as [`compute_dockq`], but returns the
+/// residue pairs for the native contacts, model contacts, shared contacts,
+/// non-native contacts, and clashes.
 /// The returned vectors have same sizes as [`DockQResult`].
 ///
 /// # Errors
 ///
 /// Same error conditions as [`compute_dockq`].
-pub fn extract_contacts(
+pub fn compare_contacts(
     native: &PDB,
     model: &PDB,
     partners: &DockQPartners,
@@ -190,20 +244,18 @@ pub fn extract_contacts(
     let interface_threshold_sq = config.interface_cutoff * config.interface_cutoff;
     let full_native_receptor = flatten_partner(&native_receptor);
     let full_native_ligand = flatten_partner(&native_ligand);
-
-    let mut collector = PairIndexCollector::default();
-    let native_contact_count = count_native_contacts_with_collector(
+    let native_contacts = extract_partner_contacts(
         &full_native_receptor,
         &full_native_ligand,
         contact_threshold_sq,
-        &mut collector,
     );
-    if native_contact_count == 0 {
+    if native_contacts.is_empty() {
         return Err(DockQError::NoNativeContacts);
     }
 
     let aligned_receptor = align_partner_group(&model_receptor, &native_receptor)?;
     let aligned_ligand = align_partner_group(&model_ligand, &native_ligand)?;
+    let mut collector = PairIndexCollector::default();
     let _ = compute_stage_stats_with_collector(
         &aligned_receptor,
         &aligned_ligand,
@@ -215,11 +267,7 @@ pub fn extract_contacts(
     );
 
     Ok(DockQContacts {
-        native_contacts: collector
-            .native_contacts
-            .into_iter()
-            .map(|pair| map_native_contact(&full_native_receptor, &full_native_ligand, pair))
-            .collect(),
+        native_contacts,
         model_contacts: collector
             .model_contacts
             .into_iter()
@@ -292,14 +340,30 @@ pub fn compute_dockq_from_files(
     compute_dockq(&native, &model, partners, config)
 }
 
-/// Get residue-level contact sets from two structures paths.
+/// Get residue-level contact pairs from one structure path.
 ///
 /// Same as [`extract_contacts`] for files.
 ///
 /// # Errors
 ///
-/// Same error conditions as [`compute_dockq_from_files`].
+/// Returns [`DockQError`] if the structure cannot be read or partner groups are invalid.
 pub fn extract_contacts_from_files(
+    structure_path: &str,
+    partners: &DockQPartners,
+    config: &DockQConfig,
+) -> Result<Vec<DockQContact>, DockQError> {
+    let structure = read_structure_with_mode(structure_path, config.mode)?;
+    extract_contacts(&structure, partners, config)
+}
+
+/// Get residue-level contact comparison sets from two structure paths.
+///
+/// Same as [`compare_contacts`] for files.
+///
+/// # Errors
+///
+/// Same error conditions as [`compute_dockq_from_files`].
+pub fn compare_contacts_from_files(
     native_path: &str,
     model_path: &str,
     partners: &DockQPartners,
@@ -307,19 +371,13 @@ pub fn extract_contacts_from_files(
 ) -> Result<DockQContacts, DockQError> {
     let native = read_structure_with_mode(native_path, config.mode)?;
     let model = read_structure_with_mode(model_path, config.mode)?;
-    extract_contacts(&native, &model, partners, config)
+    compare_contacts(&native, &model, partners, config)
 }
 
-fn shared_chain_ids(native: &StructureView, model: &StructureView) -> Vec<String> {
-    let native_ids: HashSet<String> = native.chains.keys().cloned().collect();
-    let mut shared: Vec<String> = model
-        .chains
-        .keys()
-        .filter(|chain_id| native_ids.contains(*chain_id))
-        .cloned()
-        .collect();
-    shared.sort();
-    shared
+fn chain_ids(view: &StructureView) -> Vec<String> {
+    let mut chain_ids: Vec<String> = view.chains.keys().cloned().collect();
+    chain_ids.sort();
+    chain_ids
 }
 
 fn all_chain_couples(chain_ids: &[String]) -> Vec<DockQPartners> {
@@ -335,25 +393,23 @@ fn all_chain_couples(chain_ids: &[String]) -> Vec<DockQPartners> {
     couples
 }
 
-/// Extracts contacts for every shared chain-couple interface.
+/// Extracts contacts for every chain-couple interface in one structure.
 ///
-/// Shared chain IDs are discovered from both structures, then all unique
+/// Chain IDs are discovered from the provided structure, then all unique
 /// two-chain couples are generated and passed to [`extract_contacts`].
 /// The returned vector contains one result per discovered interface couple.
 #[must_use]
 pub fn all_interfaces_contacts(
-    native: &PDB,
-    model: &PDB,
+    structure: &PDB,
     config: &DockQConfig,
 ) -> Vec<DockQInterfaceContactsResult> {
-    let native_view = StructureView::from_pdb(native);
-    let model_view = StructureView::from_pdb(model);
-    let partners = all_chain_couples(&shared_chain_ids(&native_view, &model_view));
+    let view = StructureView::from_pdb(structure);
+    let partners = all_chain_couples(&chain_ids(&view));
 
     partners
         .into_iter()
         .map(|partners| DockQInterfaceContactsResult {
-            result: extract_contacts(native, model, &partners, config),
+            result: extract_contacts(structure, &partners, config),
             partners,
         })
         .collect()
@@ -363,15 +419,13 @@ pub fn all_interfaces_contacts(
 ///
 /// # Errors
 ///
-/// Returns [`DockQError`] if either structure path cannot be read.
+/// Returns [`DockQError`] if the structure path cannot be read.
 pub fn all_interfaces_contacts_from_files(
-    native_path: &str,
-    model_path: &str,
+    structure_path: &str,
     config: &DockQConfig,
 ) -> Result<Vec<DockQInterfaceContactsResult>, DockQError> {
-    let native = read_structure_with_mode(native_path, config.mode)?;
-    let model = read_structure_with_mode(model_path, config.mode)?;
-    Ok(all_interfaces_contacts(&native, &model, config))
+    let structure = read_structure_with_mode(structure_path, config.mode)?;
+    Ok(all_interfaces_contacts(&structure, config))
 }
 
 /// Scores all model files against one native structure in parallel.

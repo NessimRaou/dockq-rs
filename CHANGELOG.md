@@ -1,5 +1,27 @@
 # Changelog
 
+## [v0.4.0] - 2026-03-23
+### Rust library
+Separate single structure contacts extractions API endpoints:
+  - `extract_contacts`
+  - `extract_contacts_from_files`
+  - `all_interfaces_contacts`
+  - `all_interfaces_contacts_from_files`
+
+From native-model comparison API endpoints:
+  - `compare_contacts`
+  - `compare_contacts_from_files`
+
+With type refactors:
+- Added `DockQContact` as the generic single-structure contact pair type.
+- Kept `DockQNativeContact` as a backward-compatible alias for single-structure contact pairs.
+
+### Tests suite
+In `tests/dockq.rs`:
+- Added synthetic coverage for single-structure contact extraction through `extract_contacts_from_files`.
+- Moved native-vs-model contact comparison assertions to `compare_contacts_from_files`.
+- Updated all-interfaces extraction coverage to validate single-structure interface discovery and per-interface empty contact sets.
+
 ## [v0.3.0] - 2026-03-22
 ### Rust library
 - Added all-interfaces contact extraction APIs:
