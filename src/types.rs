@@ -54,7 +54,10 @@ impl DockQConfig {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-/// User specified, non-empty and disjoint, receptor/ligand chain groups to score.
+/// User specified receptor/ligand chain groups.
+///
+/// Groups must be non-empty. DockQ scoring requires disjoint groups; contact
+/// extraction also accepts identical groups for same-chain contact extraction.
 ///
 /// Chain-group parsing follows these rules:
 ///

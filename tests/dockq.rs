@@ -173,6 +173,40 @@ fn write_synthetic_contact_fixture(
     fs::write(path, lines.join("\n") + "\n").expect("write synthetic PDB");
 }
 
+fn write_single_chain_contact_fixture(path: &std::path::Path) {
+    let mut chain_a = Vec::new();
+    let mut serial = 1;
+    append_residue(
+        &mut chain_a,
+        &mut serial,
+        "ATOM",
+        "GLY",
+        "A",
+        1,
+        &[("CA", "C", 0.0, 0.0, 0.0)],
+    );
+    append_residue(
+        &mut chain_a,
+        &mut serial,
+        "ATOM",
+        "ALA",
+        "A",
+        2,
+        &[("CA", "C", 0.0, 0.0, 4.0)],
+    );
+    append_residue(
+        &mut chain_a,
+        &mut serial,
+        "ATOM",
+        "SER",
+        "A",
+        3,
+        &[("CA", "C", 0.0, 0.0, 20.0)],
+    );
+
+    write_structure_fixture(path, &[chain_a]);
+}
+
 fn append_residue(
     lines: &mut Vec<String>,
     serial: &mut usize,
@@ -641,6 +675,83 @@ fn extract_contacts_from_files_returns_single_structure_contact_pairs() {
             residue_name: "GLY".to_string(),
         }
     );
+}
+
+#[test]
+fn extract_contacts_from_files_supports_same_chain_contacts() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let structure_path =
+        std::env::temp_dir().join(format!("dockq_same_chain_contacts_{unique}.pdb"));
+
+    write_single_chain_contact_fixture(&structure_path);
+
+    let contacts = extract_contacts_from_files(
+        &structure_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "A".to_string(),
+        },
+        &default_config(),
+    )
+    .expect("same-chain contact extraction should succeed");
+
+    let _ = fs::remove_file(&structure_path);
+
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(
+        contacts[0].receptor,
+        ResidueKey {
+            chain_id: "A".to_string(),
+            residue_number: 1,
+            insertion_code: None,
+            residue_name: "GLY".to_string(),
+        }
+    );
+    assert_eq!(
+        contacts[0].ligand,
+        ResidueKey {
+            chain_id: "A".to_string(),
+            residue_number: 2,
+            insertion_code: None,
+            residue_name: "ALA".to_string(),
+        }
+    );
+}
+
+#[test]
+fn compare_contacts_from_files_supports_same_chain_contacts() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path = std::env::temp_dir().join(format!("dockq_same_chain_native_{unique}.pdb"));
+    let model_path = std::env::temp_dir().join(format!("dockq_same_chain_model_{unique}.pdb"));
+
+    write_single_chain_contact_fixture(&native_path);
+    write_single_chain_contact_fixture(&model_path);
+
+    let contacts = compare_contacts_from_files(
+        &native_path.to_string_lossy(),
+        &model_path.to_string_lossy(),
+        &DockQPartners {
+            receptor: "A".to_string(),
+            ligand: "A".to_string(),
+        },
+        &default_config(),
+    )
+    .expect("same-chain contact comparison should succeed");
+
+    let _ = fs::remove_file(&native_path);
+    let _ = fs::remove_file(&model_path);
+
+    assert_eq!(contacts.native_contacts.len(), 1);
+    assert_eq!(contacts.model_contacts.len(), 1);
+    assert_eq!(contacts.shared_contacts.len(), 1);
+    assert_eq!(contacts.nonnative_contacts.len(), 0);
+    assert_eq!(contacts.clashes.len(), 0);
 }
 
 #[test]

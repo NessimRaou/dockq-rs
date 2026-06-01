@@ -29,6 +29,30 @@ pub(crate) struct ResiduePairIndices {
     pub(crate) ligand: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResiduePairing {
+    BetweenPartners,
+    WithinSamePartner,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StageContactConfig {
+    pub(crate) contact_threshold_sq: f64,
+    pub(crate) interface_threshold_sq: f64,
+    pub(crate) clash_threshold_sq: f64,
+    pub(crate) interface_definition: InterfaceDefinition,
+    pub(crate) residue_pairing: ResiduePairing,
+}
+
+impl ResiduePairing {
+    fn includes(self, receptor_residue: &ResidueRecord, ligand_residue: &ResidueRecord) -> bool {
+        match self {
+            Self::BetweenPartners => true,
+            Self::WithinSamePartner => receptor_residue.key < ligand_residue.key,
+        }
+    }
+}
+
 pub(crate) trait ContactCollector {
     fn native_contact(&mut self, _pair: ResiduePairIndices) {}
     fn model_contact(&mut self, _pair: ResiduePairIndices) {}
@@ -100,13 +124,15 @@ fn native_pair_flags(
     }
 
     let mut native_contact = false;
-    let mut native_interface = matches!(interface_definition, InterfaceDefinition::RepresentativeAtom)
-        && representative_interface_flag(
-            receptor_residue,
-            ligand_residue,
-            interface_threshold_sq,
-            interface_definition,
-        );
+    let mut native_interface = matches!(
+        interface_definition,
+        InterfaceDefinition::RepresentativeAtom
+    ) && representative_interface_flag(
+        receptor_residue,
+        ligand_residue,
+        interface_threshold_sq,
+        interface_definition,
+    );
     for atom_a in &receptor_residue.all_atoms {
         for atom_b in &ligand_residue.all_atoms {
             let diff = atom_a - atom_b;
@@ -188,11 +214,15 @@ pub(crate) fn count_native_contacts_with_collector<C: ContactCollector>(
     receptor: &[ResidueRecord],
     ligand: &[ResidueRecord],
     contact_threshold_sq: f64,
+    residue_pairing: ResiduePairing,
     collector: &mut C,
 ) -> usize {
     let mut contacts = 0;
     for (receptor_index, receptor_residue) in receptor.iter().enumerate() {
         for (ligand_index, ligand_residue) in ligand.iter().enumerate() {
+            if !residue_pairing.includes(receptor_residue, ligand_residue) {
+                continue;
+            }
             if native_pair_flags(
                 receptor_residue,
                 ligand_residue,
@@ -217,18 +247,22 @@ pub(crate) fn count_native_contacts(
     receptor: &[ResidueRecord],
     ligand: &[ResidueRecord],
     contact_threshold_sq: f64,
+    residue_pairing: ResiduePairing,
 ) -> usize {
     let mut collector = NoopContactCollector;
-    count_native_contacts_with_collector(receptor, ligand, contact_threshold_sq, &mut collector)
+    count_native_contacts_with_collector(
+        receptor,
+        ligand,
+        contact_threshold_sq,
+        residue_pairing,
+        &mut collector,
+    )
 }
 
 pub(crate) fn compute_stage_stats_with_collector<C: ContactCollector>(
     receptor: &AlignedPartner,
     ligand: &AlignedPartner,
-    contact_threshold_sq: f64,
-    interface_threshold_sq: f64,
-    clash_threshold_sq: f64,
-    interface_definition: InterfaceDefinition,
+    config: StageContactConfig,
     collector: &mut C,
 ) -> StageStats {
     let mut contact_stats = ContactStats::default();
@@ -245,18 +279,24 @@ pub(crate) fn compute_stage_stats_with_collector<C: ContactCollector>(
         for (col, (native_ligand, model_ligand)) in
             ligand.native.iter().zip(ligand.model.iter()).enumerate()
         {
+            if !config
+                .residue_pairing
+                .includes(native_receptor, native_ligand)
+            {
+                continue;
+            }
             let (native_contact, native_interface) = native_pair_flags(
                 native_receptor,
                 native_ligand,
-                contact_threshold_sq,
-                interface_threshold_sq,
-                interface_definition,
+                config.contact_threshold_sq,
+                config.interface_threshold_sq,
+                config.interface_definition,
             );
             let (model_contact, model_clash) = model_pair_flags(
                 model_receptor,
                 model_ligand,
-                contact_threshold_sq,
-                clash_threshold_sq,
+                config.contact_threshold_sq,
+                config.clash_threshold_sq,
             );
 
             if native_contact {
@@ -308,21 +348,10 @@ pub(crate) fn compute_stage_stats_with_collector<C: ContactCollector>(
 pub(crate) fn compute_stage_stats(
     receptor: &AlignedPartner,
     ligand: &AlignedPartner,
-    contact_threshold_sq: f64,
-    interface_threshold_sq: f64,
-    clash_threshold_sq: f64,
-    interface_definition: InterfaceDefinition,
+    config: StageContactConfig,
 ) -> StageStats {
     let mut collector = NoopContactCollector;
-    compute_stage_stats_with_collector(
-        receptor,
-        ligand,
-        contact_threshold_sq,
-        interface_threshold_sq,
-        clash_threshold_sq,
-        interface_definition,
-        &mut collector,
-    )
+    compute_stage_stats_with_collector(receptor, ligand, config, &mut collector)
 }
 
 pub(crate) fn interface_mask_against_partner(

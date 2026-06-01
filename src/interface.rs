@@ -4,18 +4,14 @@ use crate::error::DockQError;
 use crate::structure::{ResidueRecord, StructureView};
 use crate::types::DockQPartners;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PartnerRelationship {
+    Disjoint,
+    Identical,
+}
+
 pub(crate) fn validate_partners(partners: &DockQPartners) -> Result<(), DockQError> {
-    let receptor_chains = parse_chain_group(&partners.receptor);
-    let ligand_chains = parse_chain_group(&partners.ligand);
-
-    if receptor_chains.is_empty() || ligand_chains.is_empty() {
-        return Err(DockQError::InvalidPartners(
-            "receptor and ligand chain groups must each contain at least one chain".to_string(),
-        ));
-    }
-
-    let receptor_set: HashSet<String> = receptor_chains.into_iter().collect();
-    let ligand_set: HashSet<String> = ligand_chains.into_iter().collect();
+    let (receptor_set, ligand_set) = partner_chain_sets(partners)?;
     if receptor_set.intersection(&ligand_set).next().is_some() {
         return Err(DockQError::InvalidPartners(
             "receptor and ligand chain groups must be disjoint".to_string(),
@@ -23,6 +19,22 @@ pub(crate) fn validate_partners(partners: &DockQPartners) -> Result<(), DockQErr
     }
 
     Ok(())
+}
+
+pub(crate) fn validate_contact_partners(
+    partners: &DockQPartners,
+) -> Result<PartnerRelationship, DockQError> {
+    let (receptor_set, ligand_set) = partner_chain_sets(partners)?;
+    if receptor_set == ligand_set {
+        return Ok(PartnerRelationship::Identical);
+    }
+    if receptor_set.intersection(&ligand_set).next().is_some() {
+        return Err(DockQError::InvalidPartners(
+            "receptor and ligand chain groups must be disjoint or identical".to_string(),
+        ));
+    }
+
+    Ok(PartnerRelationship::Disjoint)
 }
 
 pub(crate) fn select_partner(
@@ -56,6 +68,24 @@ pub(crate) fn select_partner(
     }
 
     Ok(selected)
+}
+
+fn partner_chain_sets(
+    partners: &DockQPartners,
+) -> Result<(HashSet<String>, HashSet<String>), DockQError> {
+    let receptor_chains = parse_chain_group(&partners.receptor);
+    let ligand_chains = parse_chain_group(&partners.ligand);
+
+    if receptor_chains.is_empty() || ligand_chains.is_empty() {
+        return Err(DockQError::InvalidPartners(
+            "receptor and ligand chain groups must each contain at least one chain".to_string(),
+        ));
+    }
+
+    Ok((
+        receptor_chains.into_iter().collect(),
+        ligand_chains.into_iter().collect(),
+    ))
 }
 
 fn parse_chain_group(chain_group: &str) -> Vec<String> {

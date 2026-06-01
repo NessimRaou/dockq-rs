@@ -5,10 +5,12 @@ use crate::alignment::{align_partner_group, AlignedPartner};
 use crate::contacts::{
     compute_stage_stats, compute_stage_stats_with_collector, count_native_contacts,
     count_native_contacts_with_collector, InterfaceDefinition, PairIndexCollector,
-    ResiduePairIndices,
+    ResiduePairIndices, ResiduePairing, StageContactConfig,
 };
 use crate::error::DockQError;
-use crate::interface::{select_partner, validate_partners};
+use crate::interface::{
+    select_partner, validate_contact_partners, validate_partners, PartnerRelationship,
+};
 use crate::scores::{compute_irmsd, compute_lrmsd, dockq_formula};
 use crate::small_molecule::{compute_small_molecule_result, validate_small_molecule_partners};
 use crate::structure::{read_structure_with_mode, ResidueRecord, StructureView};
@@ -61,6 +63,7 @@ pub fn compute_dockq(
                 &full_native_receptor,
                 &full_native_ligand,
                 contact_threshold_sq,
+                ResiduePairing::BetweenPartners,
             );
             if native_contact_count == 0 {
                 return Err(DockQError::NoNativeContacts);
@@ -71,10 +74,13 @@ pub fn compute_dockq(
             let stage_stats = compute_stage_stats(
                 &aligned_receptor,
                 &aligned_ligand,
-                contact_threshold_sq,
-                interface_threshold_sq,
-                CLASH_CUTOFF * CLASH_CUTOFF,
-                interface_definition_for_mode(config.mode),
+                StageContactConfig {
+                    contact_threshold_sq,
+                    interface_threshold_sq,
+                    clash_threshold_sq: CLASH_CUTOFF * CLASH_CUTOFF,
+                    interface_definition: interface_definition_for_mode(config.mode),
+                    residue_pairing: ResiduePairing::BetweenPartners,
+                },
             );
 
             let irmsd = compute_irmsd(
@@ -131,6 +137,13 @@ fn interface_definition_for_mode(mode: DockQMode) -> InterfaceDefinition {
     }
 }
 
+fn residue_pairing_for_relationship(relationship: PartnerRelationship) -> ResiduePairing {
+    match relationship {
+        PartnerRelationship::Disjoint => ResiduePairing::BetweenPartners,
+        PartnerRelationship::Identical => ResiduePairing::WithinSamePartner,
+    }
+}
+
 fn map_contact(
     receptor: &[ResidueRecord],
     ligand: &[ResidueRecord],
@@ -159,12 +172,14 @@ fn extract_partner_contacts(
     receptor: &[ResidueRecord],
     ligand: &[ResidueRecord],
     contact_threshold_sq: f64,
+    residue_pairing: ResiduePairing,
 ) -> Vec<DockQContact> {
     let mut collector = PairIndexCollector::default();
     let _ = count_native_contacts_with_collector(
         receptor,
         ligand,
         contact_threshold_sq,
+        residue_pairing,
         &mut collector,
     );
     collector
@@ -180,7 +195,7 @@ fn extract_structure_contacts(
     config: &DockQConfig,
     structure_role: &'static str,
 ) -> Result<Vec<DockQContact>, DockQError> {
-    validate_partners(partners)?;
+    let partner_relationship = validate_contact_partners(partners)?;
     let view = StructureView::from_pdb(structure);
     let receptor = select_partner(&view, &partners.receptor, structure_role, "receptor")?;
     let ligand = select_partner(&view, &partners.ligand, structure_role, "ligand")?;
@@ -192,6 +207,7 @@ fn extract_structure_contacts(
         &full_receptor,
         &full_ligand,
         contact_threshold_sq,
+        residue_pairing_for_relationship(partner_relationship),
     ))
 }
 
@@ -227,7 +243,7 @@ pub fn compare_contacts(
     partners: &DockQPartners,
     config: &DockQConfig,
 ) -> Result<DockQContacts, DockQError> {
-    validate_partners(partners)?;
+    let partner_relationship = validate_contact_partners(partners)?;
     if matches!(config.mode, DockQMode::SmallMolecule) {
         return Ok(DockQContacts::default());
     }
@@ -242,12 +258,14 @@ pub fn compare_contacts(
 
     let contact_threshold_sq = config.contact_cutoff * config.contact_cutoff;
     let interface_threshold_sq = config.interface_cutoff * config.interface_cutoff;
+    let residue_pairing = residue_pairing_for_relationship(partner_relationship);
     let full_native_receptor = flatten_partner(&native_receptor);
     let full_native_ligand = flatten_partner(&native_ligand);
     let native_contacts = extract_partner_contacts(
         &full_native_receptor,
         &full_native_ligand,
         contact_threshold_sq,
+        residue_pairing,
     );
     if native_contacts.is_empty() {
         return Err(DockQError::NoNativeContacts);
@@ -259,10 +277,13 @@ pub fn compare_contacts(
     let _ = compute_stage_stats_with_collector(
         &aligned_receptor,
         &aligned_ligand,
-        contact_threshold_sq,
-        interface_threshold_sq,
-        CLASH_CUTOFF * CLASH_CUTOFF,
-        interface_definition_for_mode(config.mode),
+        StageContactConfig {
+            contact_threshold_sq,
+            interface_threshold_sq,
+            clash_threshold_sq: CLASH_CUTOFF * CLASH_CUTOFF,
+            interface_definition: interface_definition_for_mode(config.mode),
+            residue_pairing,
+        },
         &mut collector,
     );
 
