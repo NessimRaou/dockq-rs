@@ -148,10 +148,12 @@ fn map_contact(
     receptor: &[ResidueRecord],
     ligand: &[ResidueRecord],
     pair: ResiduePairIndices,
+    distance: f64,
 ) -> DockQContact {
     DockQContact {
         receptor: receptor[pair.receptor].key.clone(),
         ligand: ligand[pair.ligand].key.clone(),
+        distance,
     }
 }
 
@@ -167,6 +169,7 @@ fn map_aligned_contact(
         ligand_native: ligand.native[pair.ligand].key.clone(),
     }
 }
+
 
 fn extract_partner_contacts(
     receptor: &[ResidueRecord],
@@ -185,7 +188,8 @@ fn extract_partner_contacts(
     collector
         .native_contacts
         .into_iter()
-        .map(|pair| map_contact(receptor, ligand, pair))
+        //.map(|pair| map_contact(receptor, ligand, pair))
+        .map(|(pair, distance)| map_contact(receptor, ligand, pair, distance))
         .collect()
 }
 

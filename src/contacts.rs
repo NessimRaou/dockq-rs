@@ -54,7 +54,7 @@ impl ResiduePairing {
 }
 
 pub(crate) trait ContactCollector {
-    fn native_contact(&mut self, _pair: ResiduePairIndices) {}
+    fn native_contact(&mut self, _pair: ResiduePairIndices, _distance: f64) {}
     fn model_contact(&mut self, _pair: ResiduePairIndices) {}
     fn shared_contact(&mut self, _pair: ResiduePairIndices) {}
     fn nonnative_contact(&mut self, _pair: ResiduePairIndices) {}
@@ -68,7 +68,7 @@ impl ContactCollector for NoopContactCollector {}
 
 #[derive(Default)]
 pub(crate) struct PairIndexCollector {
-    pub(crate) native_contacts: Vec<ResiduePairIndices>,
+    pub(crate) native_contacts: Vec<(ResiduePairIndices, f64)>,
     pub(crate) model_contacts: Vec<ResiduePairIndices>,
     pub(crate) shared_contacts: Vec<ResiduePairIndices>,
     pub(crate) nonnative_contacts: Vec<ResiduePairIndices>,
@@ -76,8 +76,8 @@ pub(crate) struct PairIndexCollector {
 }
 
 impl ContactCollector for PairIndexCollector {
-    fn native_contact(&mut self, pair: ResiduePairIndices) {
-        self.native_contacts.push(pair);
+    fn native_contact(&mut self, pair: ResiduePairIndices, distance: f64) {
+        self.native_contacts.push((pair, distance));
     }
 
     fn model_contact(&mut self, pair: ResiduePairIndices) {
@@ -223,20 +223,32 @@ pub(crate) fn count_native_contacts_with_collector<C: ContactCollector>(
             if !residue_pairing.includes(receptor_residue, ligand_residue) {
                 continue;
             }
-            if native_pair_flags(
-                receptor_residue,
-                ligand_residue,
-                contact_threshold_sq,
-                contact_threshold_sq,
-                InterfaceDefinition::AllAtom,
-            )
-            .0
+           if sphere_lower_bound_sq(receptor_residue, ligand_residue)
+                > contact_threshold_sq
             {
+                continue;
+            }
+
+            let mut minimum_distance_sq = f64::INFINITY;
+            for receptor_atom in &receptor_residue.all_atoms {
+                for ligand_atom in &ligand_residue.all_atoms {
+                    let diff = receptor_atom - ligand_atom;
+                    minimum_distance_sq =
+                        minimum_distance_sq.min(diff.dot(&diff));
+                }
+            }
+
+            if minimum_distance_sq < contact_threshold_sq {
+
                 contacts += 1;
-                collector.native_contact(ResiduePairIndices {
-                    receptor: receptor_index,
-                    ligand: ligand_index,
-                });
+                collector.native_contact(
+                    ResiduePairIndices {
+                        receptor: receptor_index,
+                        ligand: ligand_index,
+                    },
+                    minimum_distance_sq.sqrt(),
+                );
+
             }
         }
     }

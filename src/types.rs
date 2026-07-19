@@ -110,11 +110,13 @@ pub struct DockQInterfaceContactsResult {
     pub result: Result<Vec<DockQContact>, DockQError>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 /// Receptor/ligand residue pair found in one structure.
 pub struct DockQContact {
     pub receptor: ResidueKey,
     pub ligand: ResidueKey,
+    /// Minimum heavy-atom distance between the residues, in angstroms.
+    pub distance: f64,
 }
 
 /// Backward-compatible alias for a single-structure contact pair.
@@ -133,7 +135,7 @@ pub struct DockQAlignedContact {
     pub ligand_native: ResidueKey,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 /// Residue-residue contacts considered during DockQ.
 ///
 /// Same size vectors as [`DockQResult`] counts.
