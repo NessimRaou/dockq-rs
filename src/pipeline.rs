@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use nalgebra::Vector3;
 use pdbtbx::PDB;
 use rayon::prelude::*;
 
@@ -199,10 +202,23 @@ fn extract_structure_contacts(
     config: &DockQConfig,
     structure_role: &'static str,
 ) -> Result<Vec<DockQContact>, DockQError> {
+    extract_view_contacts(
+        &StructureView::from_pdb(structure),
+        partners,
+        config,
+        structure_role,
+    )
+}
+
+fn extract_view_contacts(
+    view: &StructureView,
+    partners: &DockQPartners,
+    config: &DockQConfig,
+    structure_role: &'static str,
+) -> Result<Vec<DockQContact>, DockQError> {
     let partner_relationship = validate_contact_partners(partners)?;
-    let view = StructureView::from_pdb(structure);
-    let receptor = select_partner(&view, &partners.receptor, structure_role, "receptor")?;
-    let ligand = select_partner(&view, &partners.ligand, structure_role, "ligand")?;
+    let receptor = select_partner(view, &partners.receptor, structure_role, "receptor")?;
+    let ligand = select_partner(view, &partners.ligand, structure_role, "ligand")?;
     let full_receptor = flatten_partner(&receptor);
     let full_ligand = flatten_partner(&ligand);
     let contact_threshold_sq = config.contact_cutoff * config.contact_cutoff;
@@ -430,14 +446,77 @@ pub fn all_interfaces_contacts(
 ) -> Vec<DockQInterfaceContactsResult> {
     let view = StructureView::from_pdb(structure);
     let partners = all_chain_couples(&chain_ids(&view));
+    let spheres: HashMap<&str, (Vector3<f64>, f64)> = view
+        .chains
+        .iter()
+        .filter(|(_, residues)| !residues.is_empty())
+        .map(|(chain_id, residues)| (chain_id.as_str(), chain_sphere(residues)))
+        .collect();
 
     partners
         .into_iter()
         .map(|partners| DockQInterfaceContactsResult {
-            result: extract_contacts(structure, &partners, config),
+            result: match single_chain_contacts(&view, &spheres, &partners, config) {
+                Some(contacts) => Ok(contacts),
+                None => extract_view_contacts(&view, &partners, config, "structure"),
+            },
             partners,
         })
         .collect()
+}
+
+/// The residues of a partner made of one chain, when `extract_view_contacts` would select exactly them (a one-character chain id that
+/// parses to itself, a non-empty chain); `None` otherwise.
+fn single_chain<'a>(view: &'a StructureView, chain_group: &str) -> Option<&'a [ResidueRecord]> {
+    let mut characters = chain_group.chars();
+    let first = characters.next()?;
+    if characters.next().is_some() || first == ',' || first.is_whitespace() {
+        return None;
+    }
+    view.chains
+        .get(chain_group)
+        .filter(|residues| !residues.is_empty())
+        .map(Vec::as_slice)
+}
+
+/// A sphere holding every heavy atom of a chain: the mean of its residue sphere centers and the farthest residue sphere around it.
+fn chain_sphere(residues: &[ResidueRecord]) -> (Vector3<f64>, f64) {
+    let center = residues
+        .iter()
+        .fold(Vector3::zeros(), |acc, residue| acc + residue.sphere_center)
+        / residues.len() as f64;
+    let radius = residues
+        .iter()
+        .map(|residue| (residue.sphere_center - center).norm() + residue.sphere_radius)
+        .fold(0.0_f64, f64::max);
+    (center, radius)
+}
+
+/// The contacts of a couple of single chains, as `extract_view_contacts` computes them but without copying the residues; a couple whose
+/// chain spheres are farther apart than the contact cutoff has none (the margin covers rounding). `None` sends the couple to the general path.
+fn single_chain_contacts(
+    view: &StructureView,
+    spheres: &HashMap<&str, (Vector3<f64>, f64)>,
+    partners: &DockQPartners,
+    config: &DockQConfig,
+) -> Option<Vec<DockQContact>> {
+    if partners.receptor == partners.ligand {
+        return None;
+    }
+    let receptor = single_chain(view, &partners.receptor)?;
+    let ligand = single_chain(view, &partners.ligand)?;
+    let (receptor_center, receptor_radius) = spheres.get(partners.receptor.as_str())?;
+    let (ligand_center, ligand_radius) = spheres.get(partners.ligand.as_str())?;
+    let gap = (receptor_center - ligand_center).norm() - receptor_radius - ligand_radius;
+    if gap > config.contact_cutoff + 1e-6 {
+        return Some(Vec::new());
+    }
+    Some(extract_partner_contacts(
+        receptor,
+        ligand,
+        config.contact_cutoff * config.contact_cutoff,
+        ResiduePairing::BetweenPartners,
+    ))
 }
 
 /// Same as [`all_interfaces_contacts`] for files.
