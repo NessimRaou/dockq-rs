@@ -1,5 +1,23 @@
 # Changelog
 
+## [v0.7.0] - 2026-11-19
+### Rust library
+- Added `DockQContact::distance` (minimum heavy-atom distance, in angstroms); `DockQContact` and `DockQContacts` no longer derive `Eq`.
+- Added `DockQOrientation` through `DockQConfig::orientation` for LRMSD receptor/ligand designation:
+  - `Automatic` (default): larger native group as receptor, as in the official DockQ
+  - `AsGiven`: partners as given
+- Added `DockQResult::swapped` flag.
+- HETATM records skipped outside small-molecule mode.
+- Bounding-sphere pruning of residue pairs and chain couples in contact extraction.
+
+### Tests suite
+In `tests/dockq.rs`:
+- Automatic orientation invariance to partners order
+- HETATM waters ignored outside small-molecule mode
+
+### Examples and documentation
+- Added `examples/contacts_profile.rs` and `examples/parse_options.rs` for parsing/contacts timing
+
 ## [v0.4.0] - 2026-03-23
 ### Rust library
 Separate single structure contacts extractions API endpoints:
