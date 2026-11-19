@@ -218,8 +218,15 @@ pub(crate) fn count_native_contacts_with_collector<C: ContactCollector>(
     collector: &mut C,
 ) -> usize {
     let mut contacts = 0;
+    // A cheaper test first, with no square root, that only skips pairs the sphere bound below skips too (the margin covers rounding).
+    let reach = contact_threshold_sq.sqrt() + 1e-6;
     for (receptor_index, receptor_residue) in receptor.iter().enumerate() {
         for (ligand_index, ligand_residue) in ligand.iter().enumerate() {
+            let diff = receptor_residue.sphere_center - ligand_residue.sphere_center;
+            let bound = reach + receptor_residue.sphere_radius + ligand_residue.sphere_radius;
+            if diff.dot(&diff) > bound * bound {
+                continue;
+            }
             if !residue_pairing.includes(receptor_residue, ligand_residue) {
                 continue;
             }
