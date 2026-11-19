@@ -45,8 +45,8 @@ pub fn compute_dockq(
 ) -> Result<DockQResult, DockQError> {
     validate_partners(partners)?;
 
-    let native_view = StructureView::from_pdb(native);
-    let model_view = StructureView::from_pdb(model);
+    let native_view = StructureView::for_dockq(native, config.mode);
+    let model_view = StructureView::for_dockq(model, config.mode);
 
     let native_receptor = select_partner(&native_view, &partners.receptor, "native", "receptor")?;
     let model_receptor = select_partner(&model_view, &partners.receptor, "model", "receptor")?;
@@ -268,8 +268,8 @@ pub fn compare_contacts(
         return Ok(DockQContacts::default());
     }
 
-    let native_view = StructureView::from_pdb(native);
-    let model_view = StructureView::from_pdb(model);
+    let native_view = StructureView::for_dockq(native, config.mode);
+    let model_view = StructureView::for_dockq(model, config.mode);
 
     let native_receptor = select_partner(&native_view, &partners.receptor, "native", "receptor")?;
     let model_receptor = select_partner(&model_view, &partners.receptor, "model", "receptor")?;

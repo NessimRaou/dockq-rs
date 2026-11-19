@@ -424,6 +424,95 @@ fn regression_fixture_matches_frozen_expected_values() {
 }
 
 #[test]
+fn hetatm_waters_in_native_are_ignored_outside_small_molecule_mode() {
+    let expected: RegressionExpected = read_json("testdata/regression/expected.json");
+    let expected_interface = expected
+        .best_result
+        .get("AB")
+        .expect("regression expected data should contain AB interface");
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock should be after unix epoch")
+        .as_nanos();
+    let native_path = std::env::temp_dir().join(format!("dockq_hetatm_native_{unique}.pdb"));
+
+    // One water per ligand residue, in the receptor chain and 1 A from its CA: in contact with the ligand if HETATM records were read.
+    let native = fs::read_to_string(fixture("testdata/regression/native.pdb"))
+        .expect("regression native should be readable");
+    let waters: Vec<String> = native
+        .lines()
+        .filter(|line| {
+            line.starts_with("ATOM") && &line[21..22] == "B" && line[12..16].trim() == "CA"
+        })
+        .enumerate()
+        .map(|(index, line)| {
+            let coordinate = |range: std::ops::Range<usize>| -> f64 {
+                line[range]
+                    .trim()
+                    .parse()
+                    .expect("CA coordinate should parse")
+            };
+            structure_line(
+                "HETATM",
+                90_000 + index,
+                "O",
+                "HOH",
+                "A",
+                9_000 + index,
+                coordinate(30..38) + 1.0,
+                coordinate(38..46),
+                coordinate(46..54),
+                "O",
+            )
+        })
+        .collect();
+    assert!(!waters.is_empty());
+    let mut with_waters: Vec<&str> = native
+        .lines()
+        .filter(|line| !line.starts_with("END"))
+        .collect();
+    with_waters.extend(waters.iter().map(String::as_str));
+    with_waters.push("END");
+    fs::write(&native_path, with_waters.join("\n") + "\n")
+        .expect("native with waters should be written");
+
+    let partners = DockQPartners {
+        receptor: "A".to_string(),
+        ligand: "B".to_string(),
+    };
+    let result = compute_dockq_from_files(
+        native_path.to_str().expect("temp path should be UTF-8"),
+        &fixture("testdata/regression/model.pdb"),
+        &partners,
+        &default_config(),
+    );
+    let contacts = compare_contacts_from_files(
+        native_path.to_str().expect("temp path should be UTF-8"),
+        &fixture("testdata/regression/model.pdb"),
+        &partners,
+        &default_config(),
+    );
+    let _ = fs::remove_file(&native_path);
+    let result = result.expect("DockQ with native waters should succeed");
+    let contacts = contacts.expect("contact comparison with native waters should succeed");
+
+    assert_close(result.dockq, expected_interface.dockq, 1e-6);
+    assert_close(result.fnat, expected_interface.fnat, 1e-6);
+    assert_close(result.irmsd, expected_interface.irmsd, 1e-6);
+    assert_close(result.lrmsd, expected_interface.lrmsd, 1e-6);
+    assert_eq!(result.native_contacts, expected_interface.nat_total);
+    assert_eq!(result.model_contacts, expected_interface.model_total);
+    assert_eq!(result.shared_contacts, expected_interface.nat_correct);
+    assert_eq!(result.nonnative_contacts, expected_interface.nonnat_count);
+    assert_eq!(result.clashes, expected_interface.clashes);
+    assert_eq!(contacts.native_contacts.len(), expected_interface.nat_total);
+    assert!(contacts
+        .native_contacts
+        .iter()
+        .all(|contact| contact.receptor.residue_name != "HOH"));
+}
+
+#[test]
 fn parity_fixture_produces_same_scores_for_pdb_and_mmcif_reference_inputs() {
     let partners = DockQPartners {
         receptor: "A".to_string(),

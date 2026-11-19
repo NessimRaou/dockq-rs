@@ -38,6 +38,16 @@ pub(crate) struct StructureView {
 
 impl StructureView {
     pub(crate) fn from_pdb(pdb: &PDB) -> Self {
+        Self::from_records(pdb, true)
+    }
+
+    /// The structure as DockQ scores it in `mode`: HETATM records (waters, ions, ligands, modified residues stored as HETATM) are
+    /// read in the small-molecule mode only, as in the official DockQ (`load_PDB(..., parse_hetatms=small_molecule)`).
+    pub(crate) fn for_dockq(pdb: &PDB, mode: DockQMode) -> Self {
+        Self::from_records(pdb, matches!(mode, DockQMode::SmallMolecule))
+    }
+
+    fn from_records(pdb: &PDB, read_hetatm: bool) -> Self {
         let mut chains = HashMap::new();
 
         for chain in pdb.chains() {
@@ -51,7 +61,7 @@ impl StructureView {
                 let mut is_het = false;
 
                 for atom in residue.atoms() {
-                    if atom.element() == Some(&Element::H) {
+                    if atom.element() == Some(&Element::H) || (atom.hetero() && !read_hetatm) {
                         continue;
                     }
                     if atom.hetero() {
