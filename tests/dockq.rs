@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dockq_rs::{
     all_dockq, all_interfaces_contacts, all_interfaces_contacts_from_files,
     compare_contacts_from_files, compute_dockq_from_files, extract_contacts_from_files,
-    DockQConfig, DockQPartners, ResidueKey,
+    DockQConfig, DockQOrientation, DockQPartners, ResidueKey,
 };
 use pdbtbx::{ReadOptions, StrictnessLevel};
 use serde::Deserialize;
@@ -421,6 +421,47 @@ fn regression_fixture_matches_frozen_expected_values() {
     assert_eq!(result.shared_contacts, expected_interface.nat_correct);
     assert_eq!(result.nonnative_contacts, expected_interface.nonnat_count);
     assert_eq!(result.clashes, expected_interface.clashes);
+}
+
+#[test]
+fn automatic_orientation_computes_lrmsd_on_the_same_group_whatever_the_order() {
+    let score = |receptor: &str, ligand: &str, orientation: DockQOrientation| {
+        compute_dockq_from_files(
+            &fixture("testdata/regression/native.pdb"),
+            &fixture("testdata/regression/model.pdb"),
+            &DockQPartners {
+                receptor: receptor.to_string(),
+                ligand: ligand.to_string(),
+            },
+            &DockQConfig {
+                orientation,
+                ..DockQConfig::default()
+            },
+        )
+        .expect("regression DockQ computation should succeed")
+    };
+    let automatic_ab = score("A", "B", DockQOrientation::Automatic);
+    let automatic_ba = score("B", "A", DockQOrientation::Automatic);
+    let given_ab = score("A", "B", DockQOrientation::AsGiven);
+    let given_ba = score("B", "A", DockQOrientation::AsGiven);
+
+    assert_ne!(automatic_ab.swapped, automatic_ba.swapped);
+    assert!(!given_ab.swapped && !given_ba.swapped);
+    // Swapped partners sum the same interface atoms in another order: equal up to rounding.
+    assert_eq!(automatic_ab.lrmsd, automatic_ba.lrmsd);
+    assert_close(automatic_ab.dockq, automatic_ba.dockq, 1e-9);
+    let (kept, other) = if automatic_ab.swapped {
+        (&given_ba, &given_ab)
+    } else {
+        (&given_ab, &given_ba)
+    };
+    assert_eq!(automatic_ab.lrmsd, kept.lrmsd);
+    assert_ne!(kept.lrmsd, other.lrmsd);
+    for result in [&automatic_ba, &given_ab, &given_ba] {
+        assert_eq!(result.fnat, automatic_ab.fnat);
+        assert_close(result.irmsd, automatic_ab.irmsd, 1e-9);
+        assert_eq!(result.clashes, automatic_ab.clashes);
+    }
 }
 
 #[test]

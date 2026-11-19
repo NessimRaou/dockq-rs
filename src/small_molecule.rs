@@ -131,6 +131,7 @@ pub(crate) fn compute_small_molecule_result(
         shared_contacts: 0,
         nonnative_contacts: 0,
         clashes: 0,
+        swapped: false,
     })
 }
 

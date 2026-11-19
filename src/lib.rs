@@ -18,6 +18,6 @@ pub use pipeline::{
 };
 pub use types::{
     DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContact, DockQContacts,
-    DockQInterfaceContactsResult, DockQMode, DockQNativeContact, DockQPartners, DockQResult,
-    ResidueKey,
+    DockQInterfaceContactsResult, DockQMode, DockQNativeContact, DockQOrientation, DockQPartners,
+    DockQResult, ResidueKey,
 };

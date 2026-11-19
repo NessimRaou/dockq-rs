@@ -11,6 +11,19 @@ pub enum DockQMode {
     SmallMolecule,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Which partner group the LRMSD is computed on (the ligand), the other one being superimposed (the receptor).
+///
+/// Only the LRMSD depends on it: `fnat`, `iRMSD` and clashes are the same either way.
+pub enum DockQOrientation {
+    /// As the official DockQ in the standard and CAPRI peptide modes: the native group with more residues is the receptor, the
+    /// second group (`partners.ligand`) on ties. The small-molecule mode keeps the given ligand.
+    #[default]
+    Automatic,
+    /// `partners.receptor` and `partners.ligand` as given.
+    AsGiven,
+}
+
 #[derive(Clone, Debug)]
 /// Distance thresholds (angstroms) used for DockQ contact and interface detection.
 pub struct DockQConfig {
@@ -20,6 +33,8 @@ pub struct DockQConfig {
     pub interface_cutoff: f64,
     /// DockQ scoring mode.
     pub mode: DockQMode,
+    /// Receptor/ligand designation used for the LRMSD.
+    pub orientation: DockQOrientation,
 }
 
 impl Default for DockQConfig {
@@ -28,6 +43,7 @@ impl Default for DockQConfig {
             contact_cutoff: 5.0,
             interface_cutoff: 10.0,
             mode: DockQMode::Standard,
+            orientation: DockQOrientation::Automatic,
         }
     }
 }
@@ -40,6 +56,7 @@ impl DockQConfig {
             contact_cutoff: 4.0,
             interface_cutoff: 8.0,
             mode: DockQMode::CapriPeptide,
+            ..Self::default()
         }
     }
 
@@ -90,6 +107,8 @@ pub struct DockQResult {
     pub nonnative_contacts: usize,
     /// Model residue pair count with a distance below 2.0 A clash cutoff.
     pub clashes: usize,
+    /// The automatic orientation made `partners.receptor` the ligand: the LRMSD is computed on it.
+    pub swapped: bool,
 }
 
 #[derive(Clone, Debug)]

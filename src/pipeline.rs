@@ -19,7 +19,7 @@ use crate::small_molecule::{compute_small_molecule_result, validate_small_molecu
 use crate::structure::{read_structure_with_mode, ResidueRecord, StructureView};
 use crate::types::{
     DockQAlignedContact, DockQBatchResult, DockQConfig, DockQContact, DockQContacts,
-    DockQInterfaceContactsResult, DockQMode, DockQPartners, DockQResult,
+    DockQInterfaceContactsResult, DockQMode, DockQOrientation, DockQPartners, DockQResult,
 };
 
 const CLASH_CUTOFF: f64 = 2.0;
@@ -92,7 +92,13 @@ pub fn compute_dockq(
                 &stage_stats.receptor_interface,
                 &stage_stats.ligand_interface,
             )?;
-            let lrmsd = compute_lrmsd(&aligned_receptor, &aligned_ligand)?;
+            let swapped = matches!(config.orientation, DockQOrientation::Automatic)
+                && full_native_receptor.len() <= full_native_ligand.len();
+            let lrmsd = if swapped {
+                compute_lrmsd(&aligned_ligand, &aligned_receptor)?
+            } else {
+                compute_lrmsd(&aligned_receptor, &aligned_ligand)?
+            };
             let fnat =
                 stage_stats.contact_stats.shared_contacts as f64 / native_contact_count as f64;
 
@@ -106,6 +112,7 @@ pub fn compute_dockq(
                 shared_contacts: stage_stats.contact_stats.shared_contacts,
                 nonnative_contacts: stage_stats.contact_stats.nonnative_contacts,
                 clashes: stage_stats.clashes,
+                swapped,
             })
         }
         DockQMode::SmallMolecule => {
